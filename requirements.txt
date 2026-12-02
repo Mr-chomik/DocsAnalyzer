@@ -1,0 +1,7 @@
+pytest==9.1.1
+python-dotenv==1.2.3
+openai==2.54.0
+pydantic==2.13.5
+mcp[cli]==1.30.0
+streamlit>=1.41
+pypdf>=5.0

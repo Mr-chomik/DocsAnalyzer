@@ -1,0 +1,31 @@
+{
+  "companies": [
+    {
+      "inn": "7700000001",
+      "name": "ООО «Ромашка»",
+      "status": "active",
+      "bankruptcy": false,
+      "sanctions": [],
+      "risk_level": "low",
+      "registered": "2015-04-01"
+    },
+    {
+      "inn": "7700000002",
+      "name": "ООО «Туманный лес»",
+      "status": "liquidation",
+      "bankruptcy": true,
+      "sanctions": [],
+      "risk_level": "high",
+      "registered": "2018-11-12"
+    },
+    {
+      "inn": "770000000003",
+      "name": "ИП Иванов И. И.",
+      "status": "active",
+      "bankruptcy": false,
+      "sanctions": ["EU"],
+      "risk_level": "medium",
+      "registered": "2020-02-20"
+    }
+  ]
+}
