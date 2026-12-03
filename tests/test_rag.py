@@ -1,11 +1,18 @@
 import pytest
 
 from app.rag import (
+    MAX_CHUNK_CHARS,
     NormChunk,
+    build_norm_context,
+    build_queries,
     build_word_overlap_embedder,
+    build_word_overlap_index,
     cosine_similarity,
+    format_citation,
     load_norm_documents,
     search_norms,
+    search_norms_many,
+    search_norms_scored,
 )
 
 
@@ -73,3 +80,161 @@ def test_cosine_similarity_edges():
     assert cosine_similarity([1.0, 0.0], [0.0, 1.0]) == 0.0
     with pytest.raises(ValueError):
         cosine_similarity([], [])
+
+
+def _chunk(doc_id="doc#0", title="Документ", section="Статья 1", text="штраф"):
+    return NormChunk(doc_id, title, section, None, text)
+
+
+def test_load_norm_documents_skips_preamble(tmp_path):
+    (tmp_path / "doc.md").write_text(
+        "# Документ\n\n<!-- source: https://example.test -->\n\n"
+        "Служебная преамбула.\n\n"
+        "## Статья 1. Норма\n\nТекст нормы.\n",
+        encoding="utf-8",
+    )
+    chunks = load_norm_documents(tmp_path)
+    assert len(chunks) == 1
+    assert chunks[0].doc_title == "Документ"
+    assert "Служебная преамбула" not in chunks[0].text
+
+
+def test_load_norm_documents_skips_sources_file(tmp_path):
+    (tmp_path / "SOURCES.md").write_text(
+        "# Источники\n\n## Таблица\n\nМетаданные корпуса.\n", encoding="utf-8"
+    )
+    (tmp_path / "doc.md").write_text(
+        "# Документ\n\n## Статья 1. Норма\n\nТекст.\n", encoding="utf-8"
+    )
+    chunks = load_norm_documents(tmp_path)
+    assert len(chunks) == 1
+    assert chunks[0].doc_title == "Документ"
+
+
+def test_load_norm_documents_splits_long_articles(tmp_path):
+    paragraph = "Слово " * 400
+    body = "\n\n".join(paragraph for _ in range(5))
+    (tmp_path / "long.md").write_text(
+        f"# Длинный документ\n\n## Статья 34. Большая статья\n\n{body}\n",
+        encoding="utf-8",
+    )
+    chunks = load_norm_documents(tmp_path)
+    assert len(chunks) > 1
+    assert all(chunk.section == "Статья 34. Большая статья" for chunk in chunks)
+    assert len({chunk.doc_id for chunk in chunks}) == len(chunks)
+    assert all(len(chunk.text) <= MAX_CHUNK_CHARS + 200 for chunk in chunks)
+
+
+def test_search_norms_min_score_filters_weak_matches():
+    chunks = [_chunk(text="штраф"), _chunk("doc#1", text="яблоко")]
+    embedder = build_word_overlap_embedder(chunks)
+    found = search_norms_scored("штраф", chunks, embedder, min_score=0.5)
+    assert len(found) == 1
+    assert found[0][0].text == "штраф"
+    assert search_norms_scored("банан", chunks, embedder, min_score=0.5) == []
+
+
+def test_search_norms_max_per_doc():
+    chunks = [
+        _chunk("doc#0", title="Один", section="Статья 1", text="штраф"),
+        _chunk("doc#1", title="Один", section="Статья 2", text="штраф"),
+        _chunk("doc#2", title="Другой", section="Статья 3", text="штраф"),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    found = search_norms("штраф", chunks, embedder, top_k=3, max_per_doc=1)
+    assert len(found) == 2
+    assert {chunk.doc_title for chunk in found} == {"Один", "Другой"}
+
+
+def test_search_norms_many_merges_without_duplicates():
+    chunks = [
+        _chunk("a#0", title="А", section="Ст. 1", text="штраф неустойка"),
+        _chunk("b#0", title="Б", section="Ст. 2", text="оплата аванс"),
+        _chunk("c#0", title="В", section="Ст. 3", text="персональные данные"),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    found = search_norms_many(
+        ["штраф", "оплата", "штраф"], chunks, embedder, top_k=3
+    )
+    assert len(found) == 2
+    assert len({chunk.doc_id for chunk in found}) == 2
+    scored = search_norms_many(
+        ["штраф"], chunks, embedder, top_k=1, with_scores=True
+    )
+    assert isinstance(scored[0], tuple)
+    assert 0 < scored[0][1] <= 1
+
+
+def test_build_queries_detects_contract_topics():
+    queries = build_queries(
+        "Неустойка за просрочку оплаты. Персональные данные передаются. НДС включён."
+    )
+    assert "неустойка штраф пени" in queries
+    assert "оплата аванс предоплата расчет" in queries
+    assert "персональные данные конфиденциальность" in queries
+    assert "налоги ндс счет-фактура" in queries
+    assert build_queries("") == []
+    assert build_queries("Настоящий договор вступает в силу.") == [
+        "договор условия обязательства"
+    ]
+
+
+def test_format_citation_with_and_without_page():
+    with_page = _chunk("doc#0", "ГК РФ", "Статья 395", "текст")
+    with_page = NormChunk(
+        with_page.doc_id, with_page.doc_title, with_page.section, 42, with_page.text
+    )
+    assert format_citation(with_page) == "Источник: ГК РФ, Статья 395, стр. 42"
+    assert format_citation(_chunk()) == "Источник: Документ, Статья 1"
+
+
+def test_build_norm_context_finds_sources_and_returns_empty_without_match():
+    chunks = [
+        _chunk("a#0", "ГК РФ", "Статья 330", "неустойка штраф пени за просрочку"),
+        _chunk("b#0", "ГК РФ", "Статья 395", "проценты за пользование средствами"),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    found = build_norm_context(
+        "Договор предусматривает штраф за просрочку оплаты.", chunks, embedder
+    )
+    assert found
+    assert any("штраф" in chunk.text for chunk in found)
+    assert build_norm_context("Сегодня солнечная погода.", chunks, embedder) == []
+
+
+def test_word_overlap_index_matches_dense_embedder():
+    chunks = [
+        _chunk("a#0", "А", "Ст. 1", "штраф неустойка просрочка"),
+        _chunk("b#0", "Б", "Ст. 2", "оплата аванс предоплата"),
+        _chunk("c#0", "В", "Ст. 3", "персональные данные конфиденциальность"),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    index = build_word_overlap_index(chunks)
+    for query in ("штраф", "оплата", "персональные данные", "банан"):
+        dense = search_norms_scored(query, chunks, embedder, top_k=3)
+        sparse = search_norms_scored(query, chunks, index, top_k=3)
+        assert [c.doc_id for c, _ in dense] == [c.doc_id for c, _ in sparse]
+        assert [round(s, 6) for _, s in dense] == [round(s, 6) for _, s in sparse]
+
+
+def test_word_overlap_index_empty_corpus():
+    index = build_word_overlap_index([])
+    assert search_norms("штраф", [], index) == []
+
+
+def test_word_overlap_index_rejects_foreign_corpus():
+    index = build_word_overlap_index([_chunk()])
+    other = [_chunk("other#0", text="другое")]
+    with pytest.raises(ValueError):
+        search_norms("штраф", other, index)
+
+
+def test_build_norm_context_builds_index_by_default():
+    chunks = [
+        _chunk("a#0", "ГК РФ", "Статья 330", "неустойка штраф пени за просрочку"),
+        _chunk("b#0", "ГК РФ", "Статья 395", "проценты за пользование средствами"),
+    ]
+    found = build_norm_context("Штраф за просрочку оплаты.", chunks)
+    assert found
+    assert all(chunk.doc_title == "ГК РФ" for chunk in found)
+    assert build_norm_context("Сегодня солнечная погода.", chunks) == []

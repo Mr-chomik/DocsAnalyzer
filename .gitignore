@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .ruff_cache/
+.cache/
 
 # runtime data
 logs/*.jsonl

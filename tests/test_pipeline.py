@@ -76,3 +76,32 @@ def test_pipeline_reports_agent_error(tmp_path, monkeypatch):
     )
     assert result.status == "partial"
     assert "Агент завершился с ошибкой" in result.report
+
+
+def test_pipeline_passes_norms_to_legal(tmp_path):
+    from app.rag import NormChunk, build_word_overlap_index
+
+    chunks = [
+        NormChunk(
+            "gk#0",
+            "ГК РФ",
+            "Статья 330. Понятие неустойки",
+            None,
+            "## Статья 330. Понятие неустойки\n\n"
+            "Неустойкой признаётся штраф, пени за просрочку исполнения.",
+        )
+    ]
+    workspace = _workspace(tmp_path)
+    result = run_pipeline(
+        "dialog-1",
+        "Проверь договор",
+        "Штраф за просрочку оплаты.",
+        memory=UserMemory(tmp_path / "user.json"),
+        workspace=workspace,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert result.status == "ok"
+    assert "Источник: ГК РФ, Статья 330. Понятие неустойки" in result.report
+    legal_doc = workspace.read(DOC_LEGAL) or ""
+    assert "Источник: ГК РФ, Статья 330. Понятие неустойки" in legal_doc

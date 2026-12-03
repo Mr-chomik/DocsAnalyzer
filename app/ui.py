@@ -16,6 +16,7 @@ if __package__ in (None, ""):
 
 import streamlit as st
 
+from app.config import build_client
 from app.main import run_pipeline
 from app.memory import UserMemory
 from app.pdf import PdfError, extract_pdf_text
@@ -49,15 +50,27 @@ def _render_sources(report: str) -> None:
             for item in sources:
                 st.write(f"- {item}")
         else:
-            st.caption(
-                "Источники появятся после реализации RAG-цитат "
-                "(задача юридического агента)."
-            )
+            st.caption("В корпусе не найдено норм, подтверждающих выводы.")
+
+
+@st.cache_resource
+def _model_client():
+    try:
+        return build_client(), None
+    except RuntimeError as exc:
+        return None, str(exc)
 
 
 def main() -> None:
     st.set_page_config(page_title="DocsAnalyzer", page_icon="📄", layout="wide")
     st.title("DocsAnalyzer — анализ договоров с ИИ-агентами")
+
+    client, client_error = _model_client()
+    if client_error:
+        st.warning(
+            f"LLM-клиент не настроен: {client_error}. "
+            "Будет показан только поиск по нормативным источникам."
+        )
 
     memory = UserMemory()
     try:
@@ -103,7 +116,9 @@ def main() -> None:
 
         with st.spinner("Агенты работают…"):
             try:
-                result = run_pipeline(dialog_id, query, contract_text)
+                result = run_pipeline(
+                    dialog_id, query, contract_text, client=client
+                )
             except Exception as exc:  # noqa: BLE001 - UI не должен падать молча
                 st.error(f"Пайплайн завершился с ошибкой: {exc}")
                 st.stop()

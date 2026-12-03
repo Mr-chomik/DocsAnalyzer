@@ -39,13 +39,20 @@ def _run_agents(
     *,
     client,
     timeout_seconds: float,
+    norms=None,
+    embedder=None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     results: dict[str, str] = {}
     errors: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {
             "legal": pool.submit(
-                legal.analyze, contract_text, requirements, client=client
+                legal.analyze,
+                contract_text,
+                requirements,
+                client=client,
+                norms=norms,
+                embedder=embedder,
             ),
             "finance": pool.submit(
                 financial.analyze, contract_text, client=client
@@ -83,6 +90,8 @@ def run_pipeline(
     memory: UserMemory | None = None,
     workspace: Workspace | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    norms=None,
+    embedder=None,
 ) -> PipelineResult:
     """Основной путь пользователя: запрос + договор -> отчёт о рисках."""
     workspace = workspace or Workspace(dialog_id)
@@ -109,6 +118,8 @@ def run_pipeline(
         profile.get("contract_requirements", []),
         client=client,
         timeout_seconds=timeout_seconds,
+        norms=norms,
+        embedder=embedder,
     )
 
     for name in ("legal", "finance"):
