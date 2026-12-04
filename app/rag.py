@@ -19,6 +19,17 @@ PAGE_MARKER = re.compile(r"<!--\s*page:\s*(\d+)\s*-->", re.IGNORECASE)
 # чтобы поиск возвращал компактные фрагменты, а не целиком статью на 20 тысяч знаков.
 MAX_CHUNK_CHARS = 2000
 
+# Навигационные ссылки на соседние статьи в выдаче legalacts.ru выглядят как
+# "< Статья 505..." и ">Статья 507...". Они не являются текстом нормы и мешают
+# цитированию: модель может сослаться на статью, которой нет в корпусе.
+_NAV_LINE_RE = re.compile(r"^\s*[<>]\s*Статья\b.*$", re.MULTILINE)
+# Служебные ссылки на редакции ("N 51-ФЗ"), которые тоже попадают в текст статьи.
+_AMENDMENT_LINE_RE = re.compile(r"^\s*N\s+\d+(?:-\d+)?-ФЗ\s*$", re.MULTILINE)
+_REPEALED_RE = re.compile(r"^\s*Утратил[аи]?\s+силу\.?\s*$", re.IGNORECASE)
+# Основы короче этого значения не режем: иначе "пеня" и "пени" превратятся
+# в слишком общий ключ, который совпадёт с началом других слов.
+_MIN_STEM_LEN = 3
+
 
 class Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
@@ -99,6 +110,31 @@ def _section_page(section: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def strip_navigation_lines(text: str) -> str:
+    """Убирает навигацию по соседним статьям и служебные ссылки на редакции."""
+    text = _NAV_LINE_RE.sub("", text)
+    text = _AMENDMENT_LINE_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _section_body(section: str) -> str:
+    """Текст секции без заголовка и маркера страницы."""
+    lines = section.splitlines()
+    body = "\n".join(lines[1:]) if lines else ""
+    return PAGE_MARKER.sub("", body).strip()
+
+
+def _is_substantive(section: str) -> bool:
+    """Отбрасывает пустые фрагменты и статьи, утратившие силу."""
+    title = _section_title(section).lower()
+    if "утратил" in title and "силу" in title:
+        return False
+    body = _section_body(section)
+    if not body or _REPEALED_RE.fullmatch(body):
+        return False
+    return bool(re.search(r"[A-Za-zА-Яа-я]", body))
+
+
 def _is_corpus_file(path: Path) -> bool:
     return path.suffix.lower() == ".md" and not (
         path.name.lower().startswith(("readme", "sources"))
@@ -112,10 +148,14 @@ def load_norm_documents(docs_dir: Path) -> list[NormChunk]:
     for path in sorted(Path(docs_dir).glob("*.md")):
         if not _is_corpus_file(path):
             continue
-        text = path.read_text(encoding="utf-8")
+        text = strip_navigation_lines(path.read_text(encoding="utf-8"))
         doc_title = _extract_title(text) or path.stem
         for i, section in enumerate(_split_sections(text)):
+            if not _is_substantive(section):
+                continue
             for j, part in enumerate(_split_long_section(section)):
+                if not _is_substantive(part):
+                    continue
                 suffix = "" if j == 0 else f"-{j}"
                 chunks.append(
                     NormChunk(
@@ -146,9 +186,48 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 
 _WORD_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 
+# Основы, которые чаще всего встречаются в договорах и нормативке. Список
+# отсортирован по длине: сначала отрезаем самые длинные окончания.
+_RU_ENDINGS = tuple(
+    sorted(
+        {
+            "ившись", "ывшись", "вшись", "ивший", "ывший", "ующий", "ающий",
+            "ившие", "ывшие", "иями", "ями", "ами", "ией", "иям", "ием", "иях",
+            "ение", "ения", "ению", "ением", "ении", "ений",
+            "ость", "ости", "остью", "остей",
+            "ство", "ства", "ству", "ством", "стве", "ств",
+            "ция", "ции", "цию", "цией", "ций",
+            "ого", "его", "ому", "ему", "ыми", "ими", "ых", "их", "ый", "ий",
+            "ой", "ая", "яя", "ое", "ее", "ие", "ые", "ую", "юю", "ою", "ею",
+            "ов", "ев", "ам", "ям", "ом", "ем", "ах", "ях", "ия", "ию", "ии",
+            "ей", "а", "я", "ы", "и", "у", "ю", "е", "о", "ь",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+
+
+@lru_cache(maxsize=50_000)
+def _stem_token(token: str) -> str:
+    """Грубая основа слова: отрезает самое длинное подходящее окончание.
+
+    Полноценная лемматизация здесь не нужна: для поиска достаточно, чтобы
+    "неустойка", "неустойки" и "неустойкой" давали один и тот же ключ. Основу
+    не укорачиваем до общего префикса, иначе "предоплата" и "предоставить"
+    склеятся в один токен.
+    """
+    token = token.lower().replace("ё", "е")
+    if len(token) <= _MIN_STEM_LEN or token.isdigit():
+        return token
+    for ending in _RU_ENDINGS:
+        if token.endswith(ending) and len(token) - len(ending) >= _MIN_STEM_LEN:
+            return token[: -len(ending)]
+    return token
+
 
 def _tokenize(text: str) -> list[str]:
-    return [w.lower() for w in _WORD_RE.findall(text)]
+    return [_stem_token(word) for word in _WORD_RE.findall(text)]
 
 
 def build_vocabulary(texts: list[str]) -> list[str]:
@@ -158,23 +237,48 @@ def build_vocabulary(texts: list[str]) -> list[str]:
     return sorted(vocab)
 
 
-class WordOverlapEmbedder:
-    """Лексический эмбеддер без внешних зависимостей."""
+def _build_idf(counts_list: list[Counter]) -> dict[str, float]:
+    """Сглаженный IDF: редкие для корпуса слова получают больший вес."""
+    total = len(counts_list)
+    if total == 0:
+        return {}
+    document_frequency: Counter = Counter()
+    for counts in counts_list:
+        document_frequency.update(counts.keys())
+    return {
+        token: math.log((total + 1) / (frequency + 1)) + 1.0
+        for token, frequency in document_frequency.items()
+    }
 
-    def __init__(self, vocabulary: list[str]):
+
+class WordOverlapEmbedder:
+    """Лексический эмбеддер без внешних зависимостей (TF-IDF)."""
+
+    def __init__(self, vocabulary: list[str], *, idf: dict[str, float] | None = None):
         self._vocab = vocabulary
+        self._idf = idf or {}
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        return [[float(_tokenize(t).count(w)) for w in self._vocab] for t in texts]
+        vectors: list[list[float]] = []
+        for text in texts:
+            counts = Counter(_tokenize(text))
+            vectors.append(
+                [
+                    float(counts.get(word, 0) * self._idf.get(word, 1.0))
+                    for word in self._vocab
+                ]
+            )
+        return vectors
 
 
 def build_word_overlap_embedder(chunks: list[NormChunk]) -> WordOverlapEmbedder:
-    vocab = build_vocabulary([c.text for c in chunks])
-    return WordOverlapEmbedder(vocab)
+    counts_list = [Counter(_tokenize(c.text)) for c in chunks]
+    vocab = sorted({token for counts in counts_list for token in counts})
+    return WordOverlapEmbedder(vocab, idf=_build_idf(counts_list))
 
 
 class WordOverlapIndex:
-    """Разреженный лексический индекс: TF-косинус по обратному индексу.
+    """Разреженный лексический индекс: TF-IDF-косинус по обратному индексу.
 
     В отличие от WordOverlapEmbedder не строит плотные векторы размером со весь
     словарь, поэтому поиск по корпусу на сотни тысяч слов занимает миллисекунды.
@@ -184,21 +288,31 @@ class WordOverlapIndex:
         self.chunks = list(chunks)
         self._postings: dict[str, list[tuple[int, int]]] = {}
         self._norms: list[float] = []
-        for index, chunk in enumerate(self.chunks):
-            counts = Counter(_tokenize(chunk.text))
-            self._norms.append(math.sqrt(sum(tf * tf for tf in counts.values())))
+        counts_list = [Counter(_tokenize(chunk.text)) for chunk in self.chunks]
+        self._idf = _build_idf(counts_list)
+        for index, counts in enumerate(counts_list):
+            weighted = {
+                token: tf * self._idf.get(token, 1.0)
+                for token, tf in counts.items()
+            }
+            self._norms.append(math.sqrt(sum(value * value for value in weighted.values())))
             for token, tf in counts.items():
                 self._postings.setdefault(token, []).append((index, tf))
 
     def _scores(self, query: str) -> dict[int, float]:
         query_counts = Counter(_tokenize(query))
-        query_norm = math.sqrt(sum(tf * tf for tf in query_counts.values()))
+        query_weights = {
+            token: tf * self._idf.get(token, 1.0)
+            for token, tf in query_counts.items()
+        }
+        query_norm = math.sqrt(sum(value * value for value in query_weights.values()))
         if query_norm == 0.0:
             return {}
         dot: dict[int, float] = {}
-        for token, query_tf in query_counts.items():
+        for token, query_weight in query_weights.items():
+            idf = self._idf.get(token, 1.0)
             for index, chunk_tf in self._postings.get(token, ()):
-                dot[index] = dot.get(index, 0.0) + query_tf * chunk_tf
+                dot[index] = dot.get(index, 0.0) + query_weight * chunk_tf * idf
         return {
             index: value / (query_norm * self._norms[index])
             for index, value in dot.items()
@@ -212,13 +326,16 @@ class WordOverlapIndex:
         *,
         min_score: float = 0.0,
         max_per_doc: int | None = None,
+        max_per_article: int | None = None,
     ) -> list[tuple[NormChunk, float]]:
-        _validate_search_args(top_k, min_score, max_per_doc)
+        _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
         scored = [
             (self.chunks[index], score)
             for index, score in self._scores(query).items()
         ]
-        return _rank_scored(scored, top_k, min_score, max_per_doc)
+        return _rank_scored(
+            scored, top_k, min_score, max_per_doc, max_per_article
+        )
 
     def search_many_scored(
         self,
@@ -227,8 +344,9 @@ class WordOverlapIndex:
         *,
         min_score: float = 0.0,
         max_per_doc: int | None = None,
+        max_per_article: int | None = None,
     ) -> list[tuple[NormChunk, float]]:
-        _validate_search_args(top_k, min_score, max_per_doc)
+        _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
         best: dict[str, tuple[NormChunk, float]] = {}
         for query in queries:
             if not isinstance(query, str) or not query.strip():
@@ -238,7 +356,9 @@ class WordOverlapIndex:
                 previous = best.get(chunk.doc_id)
                 if previous is None or score > previous[1]:
                     best[chunk.doc_id] = (chunk, score)
-        return _rank_scored(list(best.values()), top_k, min_score, max_per_doc)
+        return _rank_scored(
+            list(best.values()), top_k, min_score, max_per_doc, max_per_article
+        )
 
 
 def build_word_overlap_index(chunks: list[NormChunk]) -> WordOverlapIndex:
@@ -280,7 +400,10 @@ def _query_vector(embedder: Embedder, query: str) -> list[float]:
 
 
 def _validate_search_args(
-    top_k: int, min_score: float, max_per_doc: int | None
+    top_k: int,
+    min_score: float,
+    max_per_doc: int | None,
+    max_per_article: int | None = None,
 ) -> None:
     if type(top_k) is not int or top_k <= 0:
         raise ValueError("top_k должен быть положительным целым")
@@ -290,6 +413,12 @@ def _validate_search_args(
         type(max_per_doc) is not int or max_per_doc <= 0
     ):
         raise ValueError("max_per_doc должен быть положительным целым или None")
+    if max_per_article is not None and (
+        type(max_per_article) is not int or max_per_article <= 0
+    ):
+        raise ValueError(
+            "max_per_article должен быть положительным целым или None"
+        )
 
 
 def _rank_scored(
@@ -297,17 +426,26 @@ def _rank_scored(
     top_k: int,
     min_score: float,
     max_per_doc: int | None,
+    max_per_article: int | None = None,
 ) -> list[tuple[NormChunk, float]]:
     scored.sort(key=lambda pair: pair[1], reverse=True)
     result: list[tuple[NormChunk, float]] = []
     per_doc: dict[str, int] = {}
+    per_article: dict[tuple[str, str], int] = {}
     for chunk, score in scored:
         if score <= 0 or score < min_score:
             continue
+        article = (chunk.doc_title, chunk.section)
         if max_per_doc is not None and per_doc.get(chunk.doc_title, 0) >= max_per_doc:
+            continue
+        if (
+            max_per_article is not None
+            and per_article.get(article, 0) >= max_per_article
+        ):
             continue
         result.append((chunk, score))
         per_doc[chunk.doc_title] = per_doc.get(chunk.doc_title, 0) + 1
+        per_article[article] = per_article.get(article, 0) + 1
         if len(result) >= top_k:
             break
     return result
@@ -326,19 +464,25 @@ def search_norms_scored(
     *,
     min_score: float = 0.0,
     max_per_doc: int | None = None,
+    max_per_article: int | None = None,
 ) -> list[tuple[NormChunk, float]]:
     """Возвращает top_k фрагментов с оценкой релевантности.
 
     min_score отсекает слабые совпадения (для честного ответа «данных нет»),
-    max_per_doc не даёт одному документу занять всю выдачу.
+    max_per_doc не даёт одному документу занять всю выдачу, а max_per_article
+    ограничивает число фрагментов одной длинной статьи.
     """
-    _validate_search_args(top_k, min_score, max_per_doc)
+    _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
     if not chunks:
         return []
     if isinstance(embedder, WordOverlapIndex):
         _check_index_corpus(embedder, chunks)
         return embedder.search_scored(
-            query, top_k, min_score=min_score, max_per_doc=max_per_doc
+            query,
+            top_k,
+            min_score=min_score,
+            max_per_doc=max_per_doc,
+            max_per_article=max_per_article,
         )
     chunk_vectors = embedder.embed([c.text for c in chunks])
     if len(chunk_vectors) != len(chunks):
@@ -348,7 +492,9 @@ def search_norms_scored(
         (chunk, cosine_similarity(query_vector, vec))
         for chunk, vec in zip(chunks, chunk_vectors)
     ]
-    return _rank_scored(scored, top_k, min_score, max_per_doc)
+    return _rank_scored(
+        scored, top_k, min_score, max_per_doc, max_per_article
+    )
 
 
 def search_norms(
@@ -359,6 +505,7 @@ def search_norms(
     *,
     min_score: float = 0.0,
     max_per_doc: int | None = None,
+    max_per_article: int | None = None,
 ) -> list[NormChunk]:
     """Возвращает top_k релевантных фрагментов; пустой список, если совпадений нет."""
     return [
@@ -370,6 +517,7 @@ def search_norms(
             top_k,
             min_score=min_score,
             max_per_doc=max_per_doc,
+            max_per_article=max_per_article,
         )
     ]
 
@@ -382,6 +530,7 @@ def search_norms_many(
     *,
     min_score: float = 0.0,
     max_per_doc: int | None = None,
+    max_per_article: int | None = None,
     with_scores: bool = False,
 ):
     """Ищет по нескольким запросам сразу и объединяет результаты без дублей.
@@ -390,13 +539,17 @@ def search_norms_many(
     фрагменты, где встречаются слова запроса. Для внешних эмбеддеров векторы
     корпуса считаются один раз. В обоих случаях остаётся лучшая оценка.
     """
-    _validate_search_args(top_k, min_score, max_per_doc)
+    _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
     if not chunks or not queries:
         return []
     if isinstance(embedder, WordOverlapIndex):
         _check_index_corpus(embedder, chunks)
         result = embedder.search_many_scored(
-            queries, top_k, min_score=min_score, max_per_doc=max_per_doc
+            queries,
+            top_k,
+            min_score=min_score,
+            max_per_doc=max_per_doc,
+            max_per_article=max_per_article,
         )
         return result if with_scores else [chunk for chunk, _ in result]
     chunk_vectors = embedder.embed([c.text for c in chunks])
@@ -412,14 +565,27 @@ def search_norms_many(
             previous = best.get(chunk.doc_id)
             if previous is None or score > previous[1]:
                 best[chunk.doc_id] = (chunk, score)
-    result = _rank_scored(list(best.values()), top_k, min_score, max_per_doc)
+    result = _rank_scored(
+        list(best.values()), top_k, min_score, max_per_doc, max_per_article
+    )
     return result if with_scores else [chunk for chunk, _ in result]
 
 
 # Темы, по которым имеет смысл искать нормативку в тексте договора.
 # Запросы короткие: так лексический поиск не размывается служебными словами.
+# Сначала идут темы типа договора: они дают профильные статьи глав 30, 37, 39
+# ГК РФ, а не только общие нормы о сделках.
 _TOPIC_QUERIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("поставка товар", ("постав",)),
+    ("подряд работы", ("подряд", "работ")),
+    ("услуги оказание", ("услуг", "оказан")),
+    ("аренда имущество", ("аренд", "наем", "найм")),
+    ("купля-продажа товар", ("купл", "продаж", "продав")),
     ("неустойка штраф пени", ("неустойк", "штраф", "пен", "просрочк")),
+    (
+        "уменьшение неустойки несоразмерность",
+        ("неустойк", "штраф", "пен", "просрочк"),
+    ),
     ("ответственность убытки возмещение", ("ответственност", "убыт", "возмещен")),
     ("оплата аванс предоплата расчет", ("оплат", "предоплат", "аванс", "расчет")),
     ("расторжение отказ от договора", ("расторж", "односторонн", "отказ от договора")),
@@ -449,6 +615,35 @@ def build_queries(contract_text: str, max_queries: int = 8) -> list[str]:
     return queries
 
 
+# Профильные документы для типов договора. Пустой кортеж означает, что
+# соответствующих глав в корпусе нет: агент должен честно сказать об этом,
+# а не подставлять общие нормы как профильные.
+_CONTRACT_TYPE_COVERAGE: tuple[
+    tuple[str, tuple[str, ...], tuple[str, ...]], ...
+] = (
+    ("поставка", ("постав",), ("gk-rf-2-postavka",)),
+    ("подряд", ("подряд", "работ"), ("gk-rf-2-podryad-uslugi",)),
+    ("услуги", ("услуг", "оказан"), ("gk-rf-2-podryad-uslugi",)),
+    ("аренда", ("аренд", "наем", "найм"), ()),
+    ("купля-продажа", ("купл", "продаж", "продав"), ()),
+)
+
+
+def missing_contract_types(
+    contract_text: str, chunks: list[NormChunk]
+) -> list[str]:
+    """Возвращает типы договора, для которых в корпусе нет профильных норм."""
+    text = (contract_text or "").lower().replace("ё", "е")
+    doc_ids = {chunk.doc_id.split("#", 1)[0] for chunk in chunks}
+    missing: list[str] = []
+    for name, markers, docs in _CONTRACT_TYPE_COVERAGE:
+        if not any(marker in text for marker in markers):
+            continue
+        if not any(doc in doc_ids for doc in docs):
+            missing.append(name)
+    return missing
+
+
 def format_citation(chunk: NormChunk) -> str:
     """Единый формат ссылки на источник для отчётов и панели источников."""
     citation = f"{chunk.doc_title}, {chunk.section}"
@@ -462,15 +657,17 @@ def build_norm_context(
     chunks: list[NormChunk],
     embedder: Embedder | WordOverlapIndex | None = None,
     *,
-    top_k: int = 8,
+    top_k: int = 10,
     min_score: float = 0.08,
-    max_per_doc: int | None = 3,
-    max_queries: int = 8,
+    max_per_doc: int | None = 5,
+    max_per_article: int | None = 1,
+    max_queries: int = 10,
 ) -> list[NormChunk]:
     """Готовит релевантные фрагменты нормативки для юридического агента.
 
     Без embedder строится быстрый лексический индекс. Чтобы не пересобирать его
     на каждый запрос, передайте заранее созданный build_word_overlap_index(chunks).
+    max_per_article не даёт длинной статье занять всю выдачу несколькими чанками.
     """
     if embedder is None or isinstance(embedder, WordOverlapEmbedder):
         embedder = WordOverlapIndex(chunks)
@@ -482,4 +679,5 @@ def build_norm_context(
         top_k,
         min_score=min_score,
         max_per_doc=max_per_doc,
+        max_per_article=max_per_article,
     )

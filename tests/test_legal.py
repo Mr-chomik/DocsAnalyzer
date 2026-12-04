@@ -83,3 +83,42 @@ def test_legal_with_client_passes_norms_and_appends_sources():
     assert "предоплата не выше 30%" in prompt
     assert "Статья 330. Понятие неустойки" in prompt
     assert "ТЕКСТ ДОГОВОРА" in prompt
+
+
+def _general_chunks():
+    return [
+        NormChunk(
+            "gk-rf-1#0",
+            "ГК РФ",
+            "Статья 309. Общие положения",
+            None,
+            "Обязательства должны исполняться надлежащим образом. "
+            "Договор действует.",
+        )
+    ]
+
+
+def test_legal_reports_corpus_gap_for_uncovered_type():
+    chunks = _general_chunks()
+    report = legal.analyze(
+        "Договор аренды квартиры. Арендодатель передаёт квартиру.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "Пробелы корпуса" in report
+    assert "аренда" in report
+    assert "Источник: ГК РФ, Статья 309" in report
+
+
+def test_legal_prompt_includes_corpus_gap():
+    chunks = _general_chunks()
+    client, completions = _client("ok")
+    legal.analyze(
+        "Договор аренды квартиры. Арендодатель передаёт квартиру.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    prompt = completions.calls[0]["messages"][1]["content"]
+    assert "ПРОБЕЛЫ КОРПУСА" in prompt
+    assert "аренда" in prompt

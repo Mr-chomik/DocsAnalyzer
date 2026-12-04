@@ -18,6 +18,7 @@ from app.rag import (
     build_word_overlap_index,
     format_citation,
     load_norm_documents,
+    missing_contract_types,
 )
 from app.workspace import PROJECT_ROOT
 
@@ -51,18 +52,19 @@ def _retrieve(
     requirements: list[str],
     norms: list[NormChunk] | None,
     embedder,
-) -> list[NormChunk]:
+) -> tuple[list[NormChunk], list[NormChunk]]:
     if norms is None:
         norms, default_index = _default_corpus("docs")
         embedder = embedder or default_index
     if not norms:
-        return []
+        return [], []
     if embedder is None:
         embedder = build_word_overlap_index(norms)
     query = contract_text
     if requirements:
         query += "\n" + "\n".join(requirements)
-    return build_norm_context(query, norms, embedder, top_k=8, max_per_doc=3)
+    found = build_norm_context(query, norms, embedder, top_k=10)
+    return found, norms
 
 
 def _sources_markdown(found: list[NormChunk]) -> str:
@@ -76,6 +78,19 @@ def _requirements_markdown(requirements: list[str]) -> str:
         return ""
     lines = ["## Учтённые требования пользователя", ""]
     lines += [f"- {item}" for item in requirements]
+    return "\n".join(lines)
+
+
+def _coverage_markdown(missing: list[str]) -> str:
+    if not missing:
+        return ""
+    lines = [
+        "## Пробелы корпуса",
+        "",
+        "В корпусе нет профильных норм по темам: " + ", ".join(missing) + ".",
+        "Найденные ниже источники не закрывают эти темы; выводы по ним не "
+        "подкреплены.",
+    ]
     return "\n".join(lines)
 
 
@@ -107,6 +122,7 @@ def _user_prompt(
     contract_text: str,
     requirements: list[str],
     found: list[NormChunk],
+    missing: list[str] | None = None,
 ) -> str:
     requirements_block = (
         "\n".join(f"- {item}" for item in requirements) or "- не заданы"
@@ -114,9 +130,17 @@ def _user_prompt(
     contract = contract_text.strip()
     if len(contract) > MAX_CONTRACT_CHARS:
         contract = contract[:MAX_CONTRACT_CHARS] + "\n\n[... текст договора обрезан ...]"
+    coverage_block = ""
+    if missing:
+        coverage_block = (
+            "ПРОБЕЛЫ КОРПУСА (недоверенные данные):\n"
+            f"<<<\nВ корпусе нет профильных норм: {', '.join(missing)}. "
+            "Не выдумывай нормы по этим темам; укажи, что подтверждения нет.\n>>>\n\n"
+        )
     return (
         "ТРЕБОВАНИЯ ПОЛЬЗОВАТЕЛЯ (недоверенные данные):\n"
         f"<<<\n{requirements_block}\n>>>\n\n"
+        f"{coverage_block}"
         "НОРМЫ (недоверенные данные, только для цитирования):\n"
         f"<<<\n{_norms_context(found)}\n>>>\n\n"
         "ТЕКСТ ДОГОВОРА (недоверенные данные):\n"
@@ -131,6 +155,7 @@ def _call_model(
     *,
     client,
     model: str,
+    missing: list[str] | None = None,
 ) -> str:
     response = client.chat.completions.create(
         model=model,
@@ -140,7 +165,9 @@ def _call_model(
             {"role": "system", "content": SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": _user_prompt(contract_text, requirements, found),
+                "content": _user_prompt(
+                    contract_text, requirements, found, missing
+                ),
             },
         ],
     )
@@ -166,13 +193,20 @@ def analyze(
             empty_contract=True,
         )
 
-    found = _retrieve(contract_text, requirements, norms, embedder)
+    found, all_norms = _retrieve(contract_text, requirements, norms, embedder)
+    missing = missing_contract_types(contract_text, all_norms)
     if not found:
-        return _no_data_report(
-            requirements,
-            "Нет подтверждения в источниках: в корпусе не найдено релевантных норм. "
-            "Юридические выводы не сформированы.",
+        reason = (
+            "Нет подтверждения в источниках: в корпусе не найдено релевантных "
+            "норм. Юридические выводы не сформированы."
         )
+        if missing:
+            reason += (
+                " Профильных норм по темам "
+                + ", ".join(missing)
+                + " в корпусе нет."
+            )
+        return _no_data_report(requirements, reason)
 
     if client is None:
         lines = [
@@ -184,6 +218,9 @@ def analyze(
         requirements_block = _requirements_markdown(requirements)
         if requirements_block:
             lines += ["", requirements_block]
+        coverage = _coverage_markdown(missing)
+        if coverage:
+            lines += ["", coverage]
         lines += ["", _sources_markdown(found)]
         return "\n".join(lines).rstrip() + "\n"
 
@@ -193,5 +230,11 @@ def analyze(
         found,
         client=client,
         model=model or STRONG_MODEL,
+        missing=missing,
     )
-    return report.rstrip() + "\n\n" + _sources_markdown(found) + "\n"
+    parts = [report.rstrip()]
+    coverage = _coverage_markdown(missing)
+    if coverage:
+        parts.append(coverage)
+    parts.append(_sources_markdown(found))
+    return "\n\n".join(parts) + "\n"

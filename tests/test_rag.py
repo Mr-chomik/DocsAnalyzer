@@ -10,6 +10,7 @@ from app.rag import (
     cosine_similarity,
     format_citation,
     load_norm_documents,
+    missing_contract_types,
     search_norms,
     search_norms_many,
     search_norms_scored,
@@ -238,3 +239,108 @@ def test_build_norm_context_builds_index_by_default():
     assert found
     assert all(chunk.doc_title == "ГК РФ" for chunk in found)
     assert build_norm_context("Сегодня солнечная погода.", chunks) == []
+
+
+def test_load_norm_documents_strips_navigation_lines(tmp_path):
+    (tmp_path / "doc.md").write_text(
+        "# Документ\n\n"
+        "## Статья 330. Понятие неустойки\n\n"
+        "Неустойкой признается денежная сумма.\n\n"
+        "< Статья 329. Способы обеспечения обязательств\n\n"
+        ">Статья 331. Форма соглашения о неустойке\n\n"
+        "N 51-ФЗ\n\n"
+        "## Статья 331. Форма соглашения\n\n"
+        "Соглашение совершается письменно.\n",
+        encoding="utf-8",
+    )
+    chunks = load_norm_documents(tmp_path)
+    assert len(chunks) == 2
+    joined = "\n".join(chunk.text for chunk in chunks)
+    assert "< Статья" not in joined
+    assert ">Статья" not in joined
+    assert "N 51-ФЗ" not in joined
+
+
+def test_load_norm_documents_skips_navigation_only_sections(tmp_path):
+    (tmp_path / "doc.md").write_text(
+        "# Документ\n\n"
+        "## Статья 1. Пустая\n\n"
+        "< Статья 0. Соседняя\n\n"
+        ">Статья 2. Соседняя\n\n"
+        "N 51-ФЗ\n\n"
+        "## Статья 2. Содержательная\n\n"
+        "Здесь есть текст нормы.\n\n"
+        "## Статья 3. Утратила силу\n\n"
+        "с 1 июля 2018 года. - Федеральный закон от 31.12.2017 N 504-ФЗ.\n",
+        encoding="utf-8",
+    )
+    chunks = load_norm_documents(tmp_path)
+    assert len(chunks) == 1
+    assert chunks[0].section.startswith("Статья 2")
+
+
+def test_search_norms_matches_word_forms():
+    chunks = [
+        _chunk(
+            "a#0",
+            "ГК РФ",
+            "Статья 330",
+            "Неустойкой (штрафом, пеней) признается денежная сумма.",
+        ),
+        _chunk(
+            "b#0",
+            "ГК РФ",
+            "Статья 431",
+            "Поставщик обязан предоставить документы.",
+        ),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    for query in ("неустойка", "неустойкой", "штраф", "штрафом", "пени"):
+        found = search_norms(query, chunks, embedder, top_k=1)
+        assert found and found[0].doc_id == "a#0", query
+    assert search_norms("предоплата", chunks, embedder, top_k=1) == []
+
+
+def test_search_norms_max_per_article():
+    chunks = [
+        _chunk("a#0", "ГК РФ", "Статья 34", "штраф"),
+        _chunk("a#0-1", "ГК РФ", "Статья 34", "штраф"),
+        _chunk("a#1", "ГК РФ", "Статья 35", "штраф"),
+    ]
+    embedder = build_word_overlap_embedder(chunks)
+    found = search_norms(
+        "штраф", chunks, embedder, top_k=3, max_per_article=1
+    )
+    assert len(found) == 2
+    assert {chunk.section for chunk in found} == {"Статья 34", "Статья 35"}
+
+
+def test_build_queries_detects_contract_types():
+    cases = {
+        "Договор поставки товаров.": "поставка товар",
+        "Договор подряда на выполнение работ.": "подряд работы",
+        "Договор возмездного оказания услуг.": "услуги оказание",
+        "Договор аренды помещения.": "аренда имущество",
+        "Договор купли-продажи товара.": "купля-продажа товар",
+    }
+    for text, expected in cases.items():
+        assert expected in build_queries(text), text
+
+
+def test_missing_contract_types_reports_uncovered_types():
+    chunks = [
+        _chunk(
+            "gk-rf-2-postavka#0",
+            "Поставка",
+            "Статья 508",
+            "поставка товаров",
+        )
+    ]
+    assert missing_contract_types("Договор поставки товаров.", chunks) == []
+    assert missing_contract_types("Договор аренды квартиры.", chunks) == [
+        "аренда"
+    ]
+    assert missing_contract_types("Договор купли-продажи товара.", chunks) == [
+        "купля-продажа"
+    ]
+    assert missing_contract_types("Сегодня солнечная погода.", chunks) == []

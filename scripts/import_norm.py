@@ -32,6 +32,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
+from app.rag import strip_navigation_lines
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOCS_DIR = PROJECT_ROOT / "docs"
 DEFAULT_CACHE_DIR = PROJECT_ROOT / ".cache" / "legalacts"
@@ -450,7 +452,7 @@ def build_document(
             continue
         title, text = results[number]
         body += [f"## {title}", "", text, ""]
-    content = "\n".join(header + body).rstrip() + "\n"
+    content = strip_navigation_lines("\n".join(header + body)) + "\n"
     return content, len(results)
 
 
@@ -458,9 +460,11 @@ def write_sources(entries: list[dict], docs_dir: Path) -> None:
     lines = [
         "# Источники корпуса RAG",
         "",
-        "Корпус собран из открытых официальных текстов, опубликованных на "
-        "legalacts.ru (ЮИС Легалакт) и zakonrf.info. Для каждой статьи указана ссылка на "
-        "документ в оглавлении; конкретные статьи сохранены в `docs/*.md`.",
+        "Корпус собран из открытых текстов, опубликованных на legalacts.ru "
+        "(ЮИС Легалакт) и zakonrf.info. Это агрегаторы, а не официальные "
+        "публикаторы: перед юридическим использованием сверяйте редакцию с "
+        "официальным источником. Для каждой статьи указана ссылка на документ "
+        "в оглавлении; конкретные статьи сохранены в `docs/*.md`.",
         "",
         f"Дата сборки: {date.today().isoformat()}.",
         "",
