@@ -10,8 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
 
+from app import mcp_client
 from app.agents import financial, legal, orchestrator, safety
+from app.budget import SessionBudget, with_budget
 from app.memory import UserMemory
+from app.monitoring import BudgetExceededError
 from app.workspace import (
     DOC_FINANCE,
     DOC_LEGAL,
@@ -33,6 +36,13 @@ class PipelineResult:
     notes: list[str] = field(default_factory=list)
 
 
+def _task_model(plan: dict | None, agent: str) -> str:
+    for task in (plan or {}).get("tasks", []):
+        if task.get("agent") == agent:
+            return orchestrator.resolve_model(task.get("model"))
+    return orchestrator.resolve_model("strong")
+
+
 def _run_agents(
     contract_text: str,
     requirements: list[str],
@@ -41,7 +51,12 @@ def _run_agents(
     timeout_seconds: float,
     norms=None,
     embedder=None,
-    screener=None,
+    rag_screener=None,
+    counterparty_lookup=None,
+    tool_screener=None,
+    on_tool_verdict=None,
+    plan: dict | None = None,
+    budget: SessionBudget | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     results: dict[str, str] = {}
     errors: dict[str, str] = {}
@@ -52,12 +67,22 @@ def _run_agents(
                 contract_text,
                 requirements,
                 client=client,
+                model=_task_model(plan, "legal"),
                 norms=norms,
                 embedder=embedder,
-                screener=screener,
+                screener=rag_screener,
+                budget=budget,
             ),
             "finance": pool.submit(
-                financial.analyze, contract_text, client=client
+                financial.analyze,
+                contract_text,
+                requirements,
+                client=client,
+                model=_task_model(plan, "finance"),
+                counterparty_lookup=counterparty_lookup,
+                tool_screener=tool_screener,
+                on_tool_verdict=on_tool_verdict,
+                budget=budget,
             ),
         }
         for name, future in futures.items():
@@ -65,6 +90,8 @@ def _run_agents(
                 results[name] = future.result(timeout=timeout_seconds)
             except FuturesTimeout:
                 errors[name] = "Агент не ответил за отведённое время."
+            except BudgetExceededError as exc:
+                errors[name] = f"Бюджет сессии исчерпан: {exc}"
             except Exception as exc:  # noqa: BLE001 - агент не должен ронять пайплайн
                 errors[name] = f"Агент завершился с ошибкой: {exc}"
     return results, errors
@@ -76,6 +103,8 @@ def _safety_markdown(verdicts: list[dict]) -> str:
         source = verdict["source"]
         if verdict.get("agent"):
             source = f"{source} ({verdict['agent']})"
+        elif verdict.get("tool"):
+            source = f"{source} ({verdict['tool']})"
         lines.append(
             f"- {source}: **{verdict['verdict']}** — {verdict['reason']}"
         )
@@ -97,10 +126,16 @@ def run_pipeline(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     norms=None,
     embedder=None,
+    counterparty_lookup=None,
+    budget: SessionBudget | None = None,
 ) -> PipelineResult:
     """Основной путь пользователя: запрос + договор -> отчёт о рисках."""
     workspace = workspace or Workspace(dialog_id)
     memory = memory or UserMemory()
+    if counterparty_lookup is None:
+        counterparty_lookup = mcp_client.lookup_counterparty
+    budget = budget or SessionBudget()
+    client = with_budget(client, budget)
 
     verdicts: list[dict] = []
     for source, text in (("user_message", query), ("contract", contract_text)):
@@ -118,18 +153,34 @@ def run_pipeline(
                 ],
             )
 
-    plan = orchestrator.build_plan(query)
+    profile = memory.load()
+    requirements = profile.get("contract_requirements", [])
+    plan = orchestrator.build_plan(query, contract_text, requirements)
     workspace.write(DOC_PLAN, orchestrator.plan_to_markdown(plan))
 
-    profile = memory.load()
+    tool_verdicts: list[dict] = []
+
+    def tool_screener(tool_name: str, payload) -> dict:
+        return safety.screen_tool_output(tool_name, payload, client=client)
+
     results, errors = _run_agents(
         contract_text,
-        profile.get("contract_requirements", []),
+        requirements,
         client=client,
         timeout_seconds=timeout_seconds,
         norms=norms,
         embedder=embedder,
-        screener=safety.screen_fast,
+        rag_screener=safety.screen_fast,
+        counterparty_lookup=counterparty_lookup,
+        tool_screener=tool_screener,
+        on_tool_verdict=tool_verdicts.append,
+        plan=plan,
+        budget=budget,
+    )
+    verdicts.extend(tool_verdicts)
+    tool_rejected = any(
+        verdict.get("source") == "tool_output" and verdict["verdict"] != "safe"
+        for verdict in tool_verdicts
     )
 
     report_verdicts: dict[str, dict] = {}
@@ -185,8 +236,19 @@ def run_pipeline(
         notes.append(
             "Отчёты, помеченные safety-агентом как подозрительные, исключены из итога."
         )
+    if tool_rejected:
+        notes.append(
+            "Ответ MCP помечен safety-агентом как подозрительный и не использован."
+        )
     if errors:
         notes.append("Часть агентов завершилась с ошибкой; отчёт неполный.")
+    if budget.exhausted:
+        notes.append(f"Бюджет сессии исчерпан: {budget.reason}")
+    elif budget.steps_exhausted or budget.steps >= budget.max_steps:
+        notes.append(
+            f"Использован лимит шагов инструментов ({budget.max_steps}); "
+            "дальнейшие проверки остановлены."
+        )
 
     report = orchestrator.aggregate_reports(
         query, legal_text, finance_text, safety_notes=notes or None
@@ -194,7 +256,15 @@ def run_pipeline(
     workspace.write(DOC_REPORT, report)
 
     return PipelineResult(
-        status="partial" if errors or rejected else "ok",
+        status=(
+            "partial"
+            if errors
+            or rejected
+            or tool_rejected
+            or budget.exhausted
+            or budget.steps_exhausted
+            else "ok"
+        ),
         report=report,
         plan=plan,
         safety=verdicts,

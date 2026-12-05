@@ -281,3 +281,19 @@ def test_legal_checks_user_requirements():
     )
     assert "«предоплата не выше 30%» — отражено в отчёте." in report
     assert "«штраф не выше 2%» — не отражено в отчёте" in report
+
+
+def test_legal_stops_when_tool_step_limit_exhausted():
+    from app.budget import SessionBudget
+
+    chunks = _chunks()
+    budget = SessionBudget(max_steps=0, max_tokens=10_000, max_cost_rub=None)
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+        budget=budget,
+    )
+    assert "лимит шагов инструментов" in report
+    assert "Источник:" not in report
+    assert budget.steps_exhausted is True

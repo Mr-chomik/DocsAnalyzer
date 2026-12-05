@@ -3,6 +3,7 @@ import pytest
 from app.rag import (
     MAX_CHUNK_CHARS,
     NormChunk,
+    YandexEmbedder,
     build_norm_context,
     build_queries,
     build_word_overlap_embedder,
@@ -344,3 +345,30 @@ def test_missing_contract_types_reports_uncovered_types():
         "купля-продажа"
     ]
     assert missing_contract_types("Сегодня солнечная погода.", chunks) == []
+
+
+def test_yandex_embedder_uses_doc_and_query_models():
+    from types import SimpleNamespace
+
+    class FakeEmbeddings:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(data=[SimpleNamespace(embedding=[1.0, 2.0])])
+
+    embeddings = FakeEmbeddings()
+    client = SimpleNamespace(embeddings=embeddings)
+    embedder = YandexEmbedder(
+        client, doc_model="doc-model", query_model="query-model"
+    )
+
+    assert embedder.embed(["первый", "второй"]) == [[1.0, 2.0], [1.0, 2.0]]
+    assert embedder.embed_query("запрос") == [1.0, 2.0]
+    assert [call["model"] for call in embeddings.calls] == [
+        "doc-model",
+        "doc-model",
+        "query-model",
+    ]
+    assert all("dimensions" in call for call in embeddings.calls)

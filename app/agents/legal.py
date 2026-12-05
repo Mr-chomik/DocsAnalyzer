@@ -10,13 +10,14 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
+from app.agents.report_utils import requirements_check_markdown
 from app.config import STRONG_MODEL
+from app.monitoring import BudgetExceededError
 from app.parser import checked_message, read_field
 from app.rag import (
     NormChunk,
     WordOverlapIndex,
     build_norm_context,
-    build_vocabulary,
     build_word_overlap_index,
     format_citation,
     load_norm_documents,
@@ -41,32 +42,6 @@ _DOC_ALIAS_GROUPS = (
     ("налоговый кодекс", "нк рф", "нк"),
     ("закон о защите прав потребителей", "защита прав потребителей", "зпп"),
 )
-_REQUIREMENT_STOPWORDS = {
-    "выше",
-    "ниже",
-    "более",
-    "менее",
-    "должен",
-    "должна",
-    "должно",
-    "чтобы",
-    "если",
-    "также",
-    "этого",
-    "этом",
-    "который",
-    "которая",
-    "быть",
-    "есть",
-    "или",
-    "для",
-    "при",
-    "над",
-    "под",
-    "без",
-    "что",
-    "как",
-}
 
 SYSTEM_PROMPT = (
     "Ты - юридический агент, который проверяет договор по российскому праву. "
@@ -96,19 +71,26 @@ def _retrieve(
     requirements: list[str],
     norms: list[NormChunk] | None,
     embedder,
-) -> tuple[list[NormChunk], list[NormChunk]]:
+    *,
+    budget=None,
+) -> tuple[list[NormChunk], list[NormChunk], str | None]:
     if norms is None:
         norms, default_index = _default_corpus("docs")
         embedder = embedder or default_index
     if not norms:
-        return [], []
+        return [], [], None
     if embedder is None:
         embedder = build_word_overlap_index(norms)
+    if budget is not None:
+        try:
+            budget.take_step("rag_search")
+        except BudgetExceededError as exc:
+            return [], norms, str(exc)
     query = contract_text
     if requirements:
         query += "\n" + "\n".join(requirements)
     found = build_norm_context(query, norms, embedder, top_k=10)
-    return found, norms
+    return found, norms, None
 
 
 def _sources_markdown(found: list[NormChunk]) -> str:
@@ -232,37 +214,6 @@ def _citation_check_markdown(report: str, found: list[NormChunk]) -> str:
     return "\n".join(lines)
 
 
-def _requirement_keys(text: str) -> set[str]:
-    tokens = build_vocabulary([text])
-    keys = {
-        token
-        for token in tokens
-        if token.isdigit()
-        or (len(token) >= 4 and token not in _REQUIREMENT_STOPWORDS)
-    }
-    return keys or set(tokens)
-
-
-def _requirements_check_markdown(
-    requirements: list[str], report: str
-) -> str:
-    """Показывает, какие требования пользователя отчёт действительно упомянул."""
-    if not requirements:
-        return ""
-    report_tokens = set(build_vocabulary([report]))
-    lines = ["## Сверка с требованиями пользователя", ""]
-    for requirement in requirements:
-        keys = _requirement_keys(requirement)
-        if keys <= report_tokens:
-            lines.append(f"- «{requirement}» — отражено в отчёте.")
-        else:
-            lines.append(
-                f"- «{requirement}» — не отражено в отчёте; требуется ручная "
-                "проверка."
-            )
-    return "\n".join(lines)
-
-
 def _no_data_report(
     requirements: list[str], reason: str, *, empty_contract: bool = False
 ) -> str:
@@ -353,11 +304,13 @@ def analyze(
     norms: list[NormChunk] | None = None,
     embedder=None,
     screener=None,
+    budget=None,
 ) -> str:
     """Возвращает markdown-отчёт по договору со ссылками на нормы.
 
     screener(source, text) -> verdict — необязательная проверка RAG-фрагментов:
     всё, что получило вердикт, отличный от safe, в отчёт не попадает.
+    budget — общий бюджет сессии; поиск по нормам расходует один шаг.
     """
     requirements = requirements or []
     if not contract_text.strip():
@@ -367,7 +320,14 @@ def analyze(
             empty_contract=True,
         )
 
-    found, all_norms = _retrieve(contract_text, requirements, norms, embedder)
+    found, all_norms, budget_error = _retrieve(
+        contract_text, requirements, norms, embedder, budget=budget
+    )
+    if budget_error:
+        return _no_data_report(
+            requirements,
+            f"Юридический анализ не выполнялся: {budget_error}",
+        )
     dropped = 0
     if screener is not None and found:
         kept: list[NormChunk] = []
@@ -425,7 +385,7 @@ def analyze(
         missing=missing,
     )
     parts = [report.rstrip()]
-    requirements_check = _requirements_check_markdown(requirements, report)
+    requirements_check = requirements_check_markdown(requirements, report)
     if requirements_check:
         parts.append(requirements_check)
     citation_check = _citation_check_markdown(report, found)

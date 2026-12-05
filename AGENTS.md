@@ -27,9 +27,10 @@
 - **Не** начинать VLM/OCR для сканов, пока не закрыт основной scope (бонус, FR-14).
 - **Не** менять провайдера моделей: только Yandex Foundation Models.
   Имена моделей задаются в `.env` (`YANDEX_FAST_MODEL`, `YANDEX_STRONG_MODEL`,
-  `YANDEX_FALLBACK_MODEL`); по умолчанию fast `qwen3.6-35b-a3b`,
-  strong `yandexgpt-5-pro` (модель `qwen3-235b-a22b-fp8` недоступна в текущем
-  каталоге и даёт 403), fallback `yandexgpt`.
+  `YANDEX_GUARD_MODEL`, `YANDEX_FALLBACK_MODEL`); по умолчанию fast
+  `qwen3.6-35b-a3b`, strong `yandexgpt-5-pro`, safety-классификатор
+  `yandexgpt-5.1` (модель `qwen3-235b-a22b-fp8` недоступна в текущем каталоге
+  и даёт 403), fallback `yandexgpt`.
 - **Не** выносить секреты из `.env` в код, логи, README; `.env.example` — только названия ключей.
 
 ## Правила работы
