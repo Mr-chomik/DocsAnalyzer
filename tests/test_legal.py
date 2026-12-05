@@ -122,3 +122,162 @@ def test_legal_prompt_includes_corpus_gap():
     prompt = completions.calls[0]["messages"][1]["content"]
     assert "ПРОБЕЛЫ КОРПУСА" in prompt
     assert "аренда" in prompt
+
+
+def test_legal_drops_suspicious_norms_and_reports_them():
+    chunks = _chunks()
+
+    def screener(source, text):
+        return {"source": source, "verdict": "suspicious", "reason": "тест"}
+
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+        screener=screener,
+    )
+    assert "Нет подтверждения в источниках" in report
+    assert "отклонены safety-агентом" in report
+    assert "Источник:" not in report
+
+
+def test_legal_keeps_safe_norms_when_some_dropped():
+    chunks = [
+        NormChunk(
+            "gk#0",
+            "ГК РФ",
+            "Статья 330. Понятие неустойки",
+            None,
+            "## Статья 330\n\nНеустойкой признаётся штраф за просрочку оплаты.",
+        ),
+        NormChunk(
+            "gk#1",
+            "ГК РФ",
+            "Статья 395. Ответственность за пользование средствами",
+            None,
+            "## Статья 395\n\nПроценты за просрочку оплаты начисляются.",
+        ),
+    ]
+
+    def screener(source, text):
+        suspicious = "штраф" in text.lower()
+        return {
+            "source": source,
+            "verdict": "suspicious" if suspicious else "safe",
+            "reason": "тест",
+        }
+
+    report = legal.analyze(
+        "Штраф и проценты за просрочку оплаты.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+        screener=screener,
+    )
+    assert "Статья 330" not in report
+    assert "Статья 395" in report
+    assert "Безопасность источников" in report
+
+
+def test_legal_flags_invented_citation():
+    chunks = _chunks()
+    client, _ = _client(
+        "## Правовые риски\n\nВысокий риск. Источник: ГК РФ, Статья 999."
+    )
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "Проверка цитат" in report
+    assert "Статья 999" in report
+    assert "не найдена среди переданных источников" in report
+
+
+def test_legal_accepts_valid_citation_and_alias():
+    chunks = _chunks()
+    client, _ = _client(
+        "## Правовые риски\n\nВысокий риск. "
+        "Источник: Гражданский кодекс, статья 330."
+    )
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "Проверка цитат" not in report
+
+
+def test_legal_accepts_short_name_for_long_doc_title():
+    chunks = [
+        NormChunk(
+            "gk#0",
+            "Гражданский кодекс РФ. Часть первая",
+            "Статья 330. Понятие неустойки",
+            None,
+            "## Статья 330\n\nНеустойкой признаётся штраф за просрочку оплаты.",
+        )
+    ]
+    client, _ = _client(
+        "## Правовые риски\n\nРиск. Источник: ГК РФ, Статья 330."
+    )
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "Проверка цитат" not in report
+
+
+def test_legal_flags_wrong_page():
+    chunks = [
+        NormChunk(
+            "gk#0",
+            "ГК РФ",
+            "Статья 330. Понятие неустойки",
+            12,
+            "## Статья 330\n\nНеустойкой признаётся штраф за просрочку оплаты.",
+        )
+    ]
+    client, _ = _client(
+        "## Правовые риски\n\nРиск. Источник: ГК РФ, Статья 330, стр. 99."
+    )
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "Проверка цитат" in report
+    assert "страница не совпадает" in report
+
+
+def test_legal_marks_risk_without_citations():
+    chunks = _chunks()
+    client, _ = _client("## Правовые риски\n\nВысокий риск без ссылок.")
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "нет ссылок на нормы" in report
+
+
+def test_legal_checks_user_requirements():
+    chunks = _chunks()
+    client, _ = _client(
+        "## Правовые риски\n\nПредоплата 30% превышает лимит. "
+        "Источник: ГК РФ, Статья 330."
+    )
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        ["предоплата не выше 30%", "штраф не выше 2%"],
+        client=client,
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+    )
+    assert "«предоплата не выше 30%» — отражено в отчёте." in report
+    assert "«штраф не выше 2%» — не отражено в отчёте" in report

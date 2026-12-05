@@ -124,9 +124,14 @@ def main() -> None:
                 st.stop()
 
         if result.status == "blocked":
-            st.error("Запрос отклонён safety-агентом.")
+            st.error("Анализ отклонён safety-агентом.")
+            for note in result.notes:
+                st.write(f"- {note}")
             for verdict in result.safety:
-                st.write(f"- {verdict['source']}: {verdict['verdict']} — {verdict['reason']}")
+                if verdict["verdict"] != "safe":
+                    st.write(
+                        f"- {verdict['source']}: {verdict['verdict']} — {verdict['reason']}"
+                    )
         else:
             st.success(
                 "Анализ завершён."

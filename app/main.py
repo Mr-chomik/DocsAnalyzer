@@ -41,6 +41,7 @@ def _run_agents(
     timeout_seconds: float,
     norms=None,
     embedder=None,
+    screener=None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     results: dict[str, str] = {}
     errors: dict[str, str] = {}
@@ -53,6 +54,7 @@ def _run_agents(
                 client=client,
                 norms=norms,
                 embedder=embedder,
+                screener=screener,
             ),
             "finance": pool.submit(
                 financial.analyze, contract_text, client=client
@@ -71,8 +73,11 @@ def _run_agents(
 def _safety_markdown(verdicts: list[dict]) -> str:
     lines = ["# Вердикты safety-агента", ""]
     for verdict in verdicts:
+        source = verdict["source"]
+        if verdict.get("agent"):
+            source = f"{source} ({verdict['agent']})"
         lines.append(
-            f"- {verdict['source']}: **{verdict['verdict']}** — {verdict['reason']}"
+            f"- {source}: **{verdict['verdict']}** — {verdict['reason']}"
         )
     return "\n".join(lines).rstrip() + "\n"
 
@@ -101,12 +106,16 @@ def run_pipeline(
     for source, text in (("user_message", query), ("contract", contract_text)):
         verdict = safety.screen(source, text, client=client)
         verdicts.append(verdict)
-        if source == "user_message" and verdict["verdict"] != "safe":
+        if verdict["verdict"] != "safe":
             workspace.write(DOC_SAFETY, _safety_markdown(verdicts))
+            label = "Запрос" if source == "user_message" else "Текст договора"
             return PipelineResult(
                 status="blocked",
                 safety=verdicts,
-                notes=["Запрос содержит признаки промпт-инъекции и отклонён."],
+                notes=[
+                    f"{label} содержит признаки промпт-инъекции и отклонён.",
+                    f"Причина: {verdict['reason']}",
+                ],
             )
 
     plan = orchestrator.build_plan(query)
@@ -120,15 +129,40 @@ def run_pipeline(
         timeout_seconds=timeout_seconds,
         norms=norms,
         embedder=embedder,
+        screener=safety.screen_fast,
     )
 
+    report_verdicts: dict[str, dict] = {}
     for name in ("legal", "finance"):
-        verdicts.append(
-            safety.screen(
-                name,
-                results.get(name) or errors.get(name, ""),
-                client=client,
-            )
+        verdict = safety.screen_agent_report(
+            name,
+            results.get(name) or errors.get(name, ""),
+            client=client,
+        )
+        verdicts.append(verdict)
+        report_verdicts[name] = verdict
+
+    rejected = [
+        name
+        for name, verdict in report_verdicts.items()
+        if verdict["verdict"] != "safe"
+    ]
+    if len(rejected) == len(report_verdicts):
+        workspace.write(DOC_SAFETY, _safety_markdown(verdicts))
+        return PipelineResult(
+            status="blocked",
+            safety=verdicts,
+            notes=[
+                "Отчёты агентов отклонены safety-агентом: найдены признаки "
+                "промпт-инъекции."
+            ],
+        )
+
+    for name in rejected:
+        results[name] = (
+            "## Статус\n\n"
+            f"Отчёт `{name}` отклонён safety-агентом "
+            f"({report_verdicts[name]['reason']}); содержимое не используется."
         )
 
     legal_text = results.get("legal") or errors.get("legal", "Агент не вернул результат.")
@@ -143,6 +177,14 @@ def run_pipeline(
     notes: list[str] = []
     if any(verdict["verdict"] != "safe" for verdict in verdicts):
         notes.append("Часть входных данных помечена safety-агентом как подозрительная.")
+    if any(verdict.get("degraded") for verdict in verdicts):
+        notes.append(
+            "LLM-классификатор safety недоступен; проверены только шаблоны инъекций."
+        )
+    if rejected:
+        notes.append(
+            "Отчёты, помеченные safety-агентом как подозрительные, исключены из итога."
+        )
     if errors:
         notes.append("Часть агентов завершилась с ошибкой; отчёт неполный.")
 
@@ -152,7 +194,7 @@ def run_pipeline(
     workspace.write(DOC_REPORT, report)
 
     return PipelineResult(
-        status="partial" if errors else "ok",
+        status="partial" if errors or rejected else "ok",
         report=report,
         plan=plan,
         safety=verdicts,
