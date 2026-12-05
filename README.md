@@ -18,6 +18,12 @@ streamlit run app/ui.py
 
 Тесты: `pytest`.
 
+Модели по умолчанию — `qwen3.6-35b-a3b` (fast) и `yandexgpt-5-pro` (strong).
+Если в вашем каталоге Yandex Cloud набор моделей другой, переопределите имена
+в `.env`: `YANDEX_FAST_MODEL`, `YANDEX_STRONG_MODEL`, `YANDEX_FALLBACK_MODEL`.
+При ошибке доступа к модели (403/404) клиент автоматически повторяет запрос на
+резервной модели `YANDEX_FALLBACK_MODEL` (по умолчанию `yandexgpt`).
+
 ## Роли агентов
 
 | Агент | Задача |
