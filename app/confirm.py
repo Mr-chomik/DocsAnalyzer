@@ -23,8 +23,21 @@ class PendingAction:
 class ConfirmationGate:
     """Хранит запросы на подтверждение в памяти процесса."""
 
-    def __init__(self):
+    def __init__(self, monitor=None):
         self._pending: dict[str, PendingAction] = {}
+        self._monitor = monitor
+
+    def _log(self, decision: str, action: PendingAction, **extra) -> None:
+        if self._monitor is None:
+            return
+        self._monitor.event(
+            "confirmation_decision",
+            decision=decision,
+            kind=action.kind,
+            action_id=action.id,
+            payload_keys=sorted(action.payload),
+            **extra,
+        )
 
     @staticmethod
     def _now() -> str:
@@ -42,6 +55,7 @@ class ConfirmationGate:
             created_at=self._now(),
         )
         self._pending[action.id] = action
+        self._log("requested", action)
         return action
 
     def get(self, action_id: str) -> PendingAction:
@@ -53,6 +67,7 @@ class ConfirmationGate:
     def approve(self, action_id: str) -> PendingAction:
         action = self.get(action_id)
         del self._pending[action_id]
+        self._log("approved", action)
         return action
 
     def reject(self, action_id: str, reason: str = "") -> PendingAction:
@@ -64,6 +79,7 @@ class ConfirmationGate:
             payload={**action.payload, "rejection_reason": reason},
             created_at=action.created_at,
         )
+        self._log("rejected", action, reason=reason)
         return rejected
 
     def pending(self) -> list[PendingAction]:

@@ -19,6 +19,7 @@ import streamlit as st
 from app.config import build_client
 from app.main import run_pipeline
 from app.memory import UserMemory
+from app.monitoring import EVENTS_PATH, EventLogger, SessionMonitor
 from app.pdf import PdfError, extract_pdf_text
 from app.workspace import WORKSPACE_ROOT
 
@@ -51,6 +52,35 @@ def _render_sources(report: str) -> None:
                 st.write(f"- {item}")
         else:
             st.caption("В корпусе не найдено норм, подтверждающих выводы.")
+
+
+def _render_metrics(metrics: dict) -> None:
+    if not metrics:
+        return
+    with st.expander("Мониторинг сессии"):
+        columns = st.columns(4)
+        columns[0].metric(
+            "Время", f"{metrics.get('elapsed_seconds', 0):g} с"
+        )
+        columns[1].metric(
+            "Токены", f"{metrics.get('total_tokens', 0):,}".replace(",", " ")
+        )
+        if metrics.get("unknown_usage_calls"):
+            cost = "н/д"
+        else:
+            cost = f"{metrics.get('cost_rub', 0):.2f} ₽"
+        columns[2].metric("Стоимость", cost)
+        columns[3].metric("Ошибки", metrics.get("errors", 0))
+        by_model = metrics.get("by_model") or {}
+        for name, info in by_model.items():
+            tokens = info.get("prompt_tokens", 0) + info.get(
+                "completion_tokens", 0
+            )
+            st.write(
+                f"- **{name}**: {info.get('calls', 0)} вызовов, "
+                f"{tokens} токенов, {info.get('cost_rub', 0):.2f} ₽"
+            )
+        st.caption(f"JSONL-лог: {EVENTS_PATH}")
 
 
 @st.cache_resource
@@ -114,10 +144,18 @@ def main() -> None:
                 st.error(str(exc))
                 st.stop()
 
+        monitor = SessionMonitor(
+            session_id=dialog_id,
+            logger=EventLogger(),
+        )
         with st.spinner("Агенты работают…"):
             try:
                 result = run_pipeline(
-                    dialog_id, query, contract_text, client=client
+                    dialog_id,
+                    query,
+                    contract_text,
+                    client=client,
+                    monitor=monitor,
                 )
             except Exception as exc:  # noqa: BLE001 - UI не должен падать молча
                 st.error(f"Пайплайн завершился с ошибкой: {exc}")
@@ -142,6 +180,8 @@ def main() -> None:
             _render_sources(result.report)
             for note in result.notes:
                 st.warning(note)
+
+        _render_metrics(result.metrics)
 
 
 if __name__ == "__main__":

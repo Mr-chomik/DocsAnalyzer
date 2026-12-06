@@ -1,5 +1,9 @@
+import json
+from types import SimpleNamespace
+
 import pytest
 
+from app.config import FAST_MODEL
 from app.main import run_pipeline
 from app.memory import UserMemory
 from app.parser import as_client
@@ -301,6 +305,113 @@ def test_pipeline_stops_when_tool_step_limit_exhausted(tmp_path):
     assert budget.exhausted is False
     assert any("лимит шагов" in note.lower() for note in result.notes)
     assert "лимит шагов инструментов" in result.report
+
+
+def _planner_completions(tasks):
+    class PlannerCompletions:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            system = kwargs["messages"][0]["content"]
+            if "классификатор безопасности" in system:
+                content = (
+                    '{"verdict": "safe", "reasoning": "ok", "evidence": ""}'
+                )
+            elif "оркестратор-планировщик" in system:
+                content = json.dumps(
+                    {"notes": "План LLM.", "tasks": tasks}, ensure_ascii=False
+                )
+            elif "юридический агент" in system:
+                content = "## Юридические риски\n\nЮридический риск."
+            elif "финансовый агент" in system:
+                content = "## Финансовые риски\n\nФинансовый риск."
+            else:
+                content = "Кратко: есть риск."
+            message = SimpleNamespace(
+                content=content, refusal=None, tool_calls=None
+            )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(message=message, finish_reason="stop")
+                ]
+            )
+
+    return PlannerCompletions()
+
+
+def test_pipeline_runs_only_agents_from_llm_plan(tmp_path):
+    completions = _planner_completions(
+        [
+            {
+                "agent": "legal",
+                "model": "fast",
+                "instruction": "Проверить только расторжение.",
+            }
+        ]
+    )
+    workspace = _workspace(tmp_path)
+    result = run_pipeline(
+        "dialog-1",
+        "Проверь только юридические риски",
+        "Договор поставки.",
+        client=as_client(completions),
+        memory=UserMemory(tmp_path / "user.json"),
+        workspace=workspace,
+        norms=[],
+    )
+
+    assert result.status == "ok"
+    assert result.plan["source"] == "llm"
+    assert [task["agent"] for task in result.plan["tasks"]] == ["legal"]
+    finance_calls = [
+        call
+        for call in completions.calls
+        if "финансовый агент" in call["messages"][0]["content"]
+    ]
+    assert finance_calls == []
+    assert "## Юридические риски" in result.report
+    assert "## Пропущенные разделы" in result.report
+    assert "финансовый анализ: план не предусматривает" in result.report
+    assert "не входит в план анализа" in (workspace.read(DOC_FINANCE) or "")
+    assert "Источник плана: LLM-планировщик" in (workspace.read(DOC_PLAN) or "")
+
+
+def test_pipeline_passes_plan_instruction_and_model_to_agent(
+    tmp_path, monkeypatch
+):
+    import app.main as main_module
+
+    captured = {}
+
+    def fake_legal(*args, **kwargs):
+        captured.update(kwargs)
+        return "## Юридические риски\n\nЮридический риск."
+
+    monkeypatch.setattr(main_module.legal, "analyze", fake_legal)
+    completions = _planner_completions(
+        [
+            {
+                "agent": "legal",
+                "model": "fast",
+                "instruction": "Проверить только расторжение.",
+            }
+        ]
+    )
+    result = run_pipeline(
+        "dialog-1",
+        "Проверь договор",
+        "Договор поставки.",
+        client=as_client(completions),
+        memory=UserMemory(tmp_path / "user.json"),
+        workspace=_workspace(tmp_path),
+        norms=[],
+    )
+
+    assert result.status == "ok"
+    assert captured["instruction"] == "Проверить только расторжение."
+    assert captured["model"] == FAST_MODEL
 
 
 def test_pipeline_stops_when_token_budget_exceeded(tmp_path):

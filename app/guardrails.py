@@ -6,6 +6,7 @@ import json
 import re
 
 from app.config import GUARD_MODEL
+from app.monitoring import create_completion
 from app.parser import ChatClient, checked_message, read_field
 from app.schemas import GUARD_VERDICT_SCHEMA, json_schema_format
 
@@ -62,9 +63,19 @@ def _normalize_evidence(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower().replace("ё", "е")
 
 
-def screen_text(text: str, client: ChatClient, *, model: str = GUARD_MODEL) -> dict:
+def screen_text(
+    text: str,
+    client: ChatClient,
+    *,
+    model: str = GUARD_MODEL,
+    monitor=None,
+) -> dict:
     """LLM-проверка фрагмента текста перед попаданием в контекст агента."""
-    response = client.chat.completions.create(
+    response = create_completion(
+        client,
+        monitor,
+        stage="safety",
+        agent="safety",
         model=model,
         max_tokens=2048,
         temperature=0.0,

@@ -6,6 +6,7 @@ safety(отчёты) -> агрегация и запись report.md.
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field
@@ -14,7 +15,12 @@ from app import mcp_client
 from app.agents import financial, legal, orchestrator, safety
 from app.budget import SessionBudget, with_budget
 from app.memory import UserMemory
-from app.monitoring import BudgetExceededError
+from app.monitoring import (
+    BudgetExceededError,
+    EventLogger,
+    SessionMonitor,
+    model_name,
+)
 from app.workspace import (
     DOC_FINANCE,
     DOC_LEGAL,
@@ -34,6 +40,7 @@ class PipelineResult:
     plan: dict | None = None
     safety: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    metrics: dict = field(default_factory=dict)
 
 
 def _task_model(plan: dict | None, agent: str) -> str:
@@ -41,6 +48,13 @@ def _task_model(plan: dict | None, agent: str) -> str:
         if task.get("agent") == agent:
             return orchestrator.resolve_model(task.get("model"))
     return orchestrator.resolve_model("strong")
+
+
+def _task_instruction(plan: dict | None, agent: str) -> str | None:
+    for task in (plan or {}).get("tasks", []):
+        if task.get("agent") == agent:
+            return task.get("instruction")
+    return None
 
 
 def _run_agents(
@@ -57,43 +71,100 @@ def _run_agents(
     on_tool_verdict=None,
     plan: dict | None = None,
     budget: SessionBudget | None = None,
+    monitor: SessionMonitor | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     results: dict[str, str] = {}
     errors: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = {
-            "legal": pool.submit(
-                legal.analyze,
-                contract_text,
-                requirements,
-                client=client,
-                model=_task_model(plan, "legal"),
-                norms=norms,
-                embedder=embedder,
-                screener=rag_screener,
-                budget=budget,
-            ),
-            "finance": pool.submit(
-                financial.analyze,
-                contract_text,
-                requirements,
-                client=client,
-                model=_task_model(plan, "finance"),
-                counterparty_lookup=counterparty_lookup,
-                tool_screener=tool_screener,
-                on_tool_verdict=on_tool_verdict,
-                budget=budget,
-            ),
-        }
+    agents = orchestrator.planned_agents(plan)
+    submitted: dict[str, float] = {}
+    with ThreadPoolExecutor(max_workers=max(1, len(agents))) as pool:
+        futures = {}
+        for name in agents:
+            instruction = _task_instruction(plan, name)
+            submitted[name] = time.monotonic()
+            if monitor is not None:
+                monitor.event(
+                    "agent_started",
+                    agent=name,
+                    model=model_name(_task_model(plan, name)),
+                )
+            if name == "legal":
+                futures[name] = pool.submit(
+                    legal.analyze,
+                    contract_text,
+                    requirements,
+                    client=client,
+                    model=_task_model(plan, "legal"),
+                    norms=norms,
+                    embedder=embedder,
+                    screener=rag_screener,
+                    budget=budget,
+                    instruction=instruction,
+                    monitor=monitor,
+                )
+            else:
+                futures[name] = pool.submit(
+                    financial.analyze,
+                    contract_text,
+                    requirements,
+                    client=client,
+                    model=_task_model(plan, "finance"),
+                    counterparty_lookup=counterparty_lookup,
+                    tool_screener=tool_screener,
+                    on_tool_verdict=on_tool_verdict,
+                    budget=budget,
+                    instruction=instruction,
+                    monitor=monitor,
+                )
         for name, future in futures.items():
             try:
                 results[name] = future.result(timeout=timeout_seconds)
+                if monitor is not None:
+                    monitor.event(
+                        "agent_finished",
+                        agent=name,
+                        status="ok",
+                        latency_ms=round(
+                            (time.monotonic() - submitted[name]) * 1000, 1
+                        ),
+                        result_chars=len(results[name]),
+                    )
             except FuturesTimeout:
                 errors[name] = "Агент не ответил за отведённое время."
+                if monitor is not None:
+                    monitor.event(
+                        "agent_finished",
+                        agent=name,
+                        status="timeout",
+                        latency_ms=round(
+                            (time.monotonic() - submitted[name]) * 1000, 1
+                        ),
+                        error=errors[name],
+                    )
             except BudgetExceededError as exc:
                 errors[name] = f"Бюджет сессии исчерпан: {exc}"
+                if monitor is not None:
+                    monitor.event(
+                        "agent_finished",
+                        agent=name,
+                        status="budget_exceeded",
+                        latency_ms=round(
+                            (time.monotonic() - submitted[name]) * 1000, 1
+                        ),
+                        error=errors[name],
+                    )
             except Exception as exc:  # noqa: BLE001 - агент не должен ронять пайплайн
                 errors[name] = f"Агент завершился с ошибкой: {exc}"
+                if monitor is not None:
+                    monitor.event(
+                        "agent_finished",
+                        agent=name,
+                        status="error",
+                        latency_ms=round(
+                            (time.monotonic() - submitted[name]) * 1000, 1
+                        ),
+                        error=errors[name],
+                    )
     return results, errors
 
 
@@ -115,6 +186,12 @@ def _wrap_doc(title: str, body: str) -> str:
     return f"# {title}\n\n{body.strip()}\n"
 
 
+def _session_metrics(monitor: SessionMonitor) -> dict:
+    metrics = monitor.summary()
+    monitor.event("session_summary", **metrics)
+    return metrics
+
+
 def run_pipeline(
     dialog_id: str,
     query: str,
@@ -128,6 +205,7 @@ def run_pipeline(
     embedder=None,
     counterparty_lookup=None,
     budget: SessionBudget | None = None,
+    monitor: SessionMonitor | None = None,
 ) -> PipelineResult:
     """Основной путь пользователя: запрос + договор -> отчёт о рисках."""
     workspace = workspace or Workspace(dialog_id)
@@ -135,15 +213,32 @@ def run_pipeline(
     if counterparty_lookup is None:
         counterparty_lookup = mcp_client.lookup_counterparty
     budget = budget or SessionBudget()
+    monitor = monitor or SessionMonitor(
+        session_id=dialog_id, logger=EventLogger()
+    )
     client = with_budget(client, budget)
+
+    monitor.event(
+        "pipeline_started",
+        dialog_id=dialog_id,
+        query=query,
+        contract_text=contract_text,
+        has_client=client is not None,
+    )
 
     verdicts: list[dict] = []
     for source, text in (("user_message", query), ("contract", contract_text)):
-        verdict = safety.screen(source, text, client=client)
+        verdict = safety.screen(source, text, client=client, monitor=monitor)
         verdicts.append(verdict)
         if verdict["verdict"] != "safe":
             workspace.write(DOC_SAFETY, _safety_markdown(verdicts))
             label = "Запрос" if source == "user_message" else "Текст договора"
+            monitor.event(
+                "pipeline_blocked",
+                stage="input_safety",
+                source=source,
+                reason=verdict["reason"],
+            )
             return PipelineResult(
                 status="blocked",
                 safety=verdicts,
@@ -151,17 +246,40 @@ def run_pipeline(
                     f"{label} содержит признаки промпт-инъекции и отклонён.",
                     f"Причина: {verdict['reason']}",
                 ],
+                metrics=_session_metrics(monitor),
             )
 
     profile = memory.load()
     requirements = profile.get("contract_requirements", [])
-    plan = orchestrator.build_plan(query, contract_text, requirements)
+    monitor.event("requirements_loaded", count=len(requirements))
+    plan = orchestrator.build_plan(
+        query,
+        contract_text,
+        requirements,
+        client=client,
+        monitor=monitor,
+    )
+    planned = orchestrator.planned_agents(plan)
+    skipped = [agent for agent in orchestrator.AGENT_ORDER if agent not in planned]
+    monitor.event(
+        "plan_created",
+        source=plan.get("source"),
+        model=plan.get("model"),
+        fallback_reason=plan.get("fallback_reason"),
+        tasks=[
+            {"agent": task.get("agent"), "model": task.get("model")}
+            for task in plan.get("tasks", [])
+        ],
+        topics=plan.get("topics", []),
+    )
     workspace.write(DOC_PLAN, orchestrator.plan_to_markdown(plan))
 
     tool_verdicts: list[dict] = []
 
     def tool_screener(tool_name: str, payload) -> dict:
-        return safety.screen_tool_output(tool_name, payload, client=client)
+        return safety.screen_tool_output(
+            tool_name, payload, client=client, monitor=monitor
+        )
 
     results, errors = _run_agents(
         contract_text,
@@ -176,6 +294,7 @@ def run_pipeline(
         on_tool_verdict=tool_verdicts.append,
         plan=plan,
         budget=budget,
+        monitor=monitor,
     )
     verdicts.extend(tool_verdicts)
     tool_rejected = any(
@@ -184,11 +303,12 @@ def run_pipeline(
     )
 
     report_verdicts: dict[str, dict] = {}
-    for name in ("legal", "finance"):
+    for name in planned:
         verdict = safety.screen_agent_report(
             name,
             results.get(name) or errors.get(name, ""),
             client=client,
+            monitor=monitor,
         )
         verdicts.append(verdict)
         report_verdicts[name] = verdict
@@ -200,6 +320,11 @@ def run_pipeline(
     ]
     if len(rejected) == len(report_verdicts):
         workspace.write(DOC_SAFETY, _safety_markdown(verdicts))
+        monitor.event(
+            "pipeline_blocked",
+            stage="report_safety",
+            agents=rejected,
+        )
         return PipelineResult(
             status="blocked",
             safety=verdicts,
@@ -207,6 +332,7 @@ def run_pipeline(
                 "Отчёты агентов отклонены safety-агентом: найдены признаки "
                 "промпт-инъекции."
             ],
+            metrics=_session_metrics(monitor),
         )
 
     for name in rejected:
@@ -216,14 +342,33 @@ def run_pipeline(
             f"({report_verdicts[name]['reason']}); содержимое не используется."
         )
 
-    legal_text = results.get("legal") or errors.get("legal", "Агент не вернул результат.")
-    finance_text = results.get("finance") or errors.get(
-        "finance", "Агент не вернул результат."
-    )
+    def planned_text(name: str) -> str:
+        if name not in planned:
+            return ""
+        return results.get(name) or errors.get(
+            name, "Агент не вернул результат."
+        )
 
-    workspace.write(DOC_LEGAL, _wrap_doc("Юридический анализ", legal_text))
-    workspace.write(DOC_FINANCE, _wrap_doc("Финансовый анализ", finance_text))
+    legal_text = planned_text("legal")
+    finance_text = planned_text("finance")
+
+    for name, doc, title in (
+        ("legal", DOC_LEGAL, "Юридический анализ"),
+        ("finance", DOC_FINANCE, "Финансовый анализ"),
+    ):
+        body = planned_text(name)
+        if not body:
+            body = (
+                "## Статус\n\n"
+                "Раздел не выполнялся: "
+                f"{orchestrator.AGENT_LABELS[name]} не входит в план анализа."
+            )
+        workspace.write(doc, _wrap_doc(title, body))
     workspace.write(DOC_SAFETY, _safety_markdown(verdicts))
+    monitor.event(
+        "workspace_written",
+        documents=[DOC_PLAN, DOC_LEGAL, DOC_FINANCE, DOC_SAFETY],
+    )
 
     notes: list[str] = []
     if any(verdict["verdict"] != "safe" for verdict in verdicts):
@@ -242,6 +387,12 @@ def run_pipeline(
         )
     if errors:
         notes.append("Часть агентов завершилась с ошибкой; отчёт неполный.")
+    if skipped:
+        notes.append(
+            "План не включает: "
+            + ", ".join(orchestrator.AGENT_LABELS[agent] for agent in skipped)
+            + "."
+        )
     if budget.exhausted:
         notes.append(f"Бюджет сессии исчерпан: {budget.reason}")
     elif budget.steps_exhausted or budget.steps >= budget.max_steps:
@@ -251,22 +402,40 @@ def run_pipeline(
         )
 
     report = orchestrator.aggregate_reports(
-        query, legal_text, finance_text, safety_notes=notes or None
+        query,
+        legal_text,
+        finance_text,
+        safety_notes=notes or None,
+        client=client,
+        plan=plan,
+        screener=safety.screen_fast,
+        monitor=monitor,
     )
     workspace.write(DOC_REPORT, report)
 
+    status = (
+        "partial"
+        if errors
+        or rejected
+        or tool_rejected
+        or budget.exhausted
+        or budget.steps_exhausted
+        else "ok"
+    )
+    monitor.event(
+        "report_written",
+        status=status,
+        report=report,
+        notes=notes,
+        skipped=skipped,
+        errors=list(errors),
+    )
+    metrics = _session_metrics(monitor)
     return PipelineResult(
-        status=(
-            "partial"
-            if errors
-            or rejected
-            or tool_rejected
-            or budget.exhausted
-            or budget.steps_exhausted
-            else "ok"
-        ),
+        status=status,
         report=report,
         plan=plan,
         safety=verdicts,
         notes=notes,
+        metrics=metrics,
     )
