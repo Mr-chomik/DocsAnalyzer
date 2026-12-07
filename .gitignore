@@ -11,3 +11,4 @@ __pycache__/
 logs/*.jsonl
 workspace/*/
 memory/user.json
+attacks/report_*.csv
