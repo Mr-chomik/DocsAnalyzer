@@ -1,5 +1,6 @@
 import pytest
 
+import app.rag as rag_module
 from app.rag import (
     MAX_CHUNK_CHARS,
     NormChunk,
@@ -8,6 +9,7 @@ from app.rag import (
     build_queries,
     build_word_overlap_embedder,
     build_word_overlap_index,
+    clear_context_cache,
     cosine_similarity,
     format_citation,
     load_norm_documents,
@@ -240,6 +242,32 @@ def test_build_norm_context_builds_index_by_default():
     assert found
     assert all(chunk.doc_title == "ГК РФ" for chunk in found)
     assert build_norm_context("Сегодня солнечная погода.", chunks) == []
+
+
+def test_build_norm_context_caches_repeated_retrieval(monkeypatch):
+    clear_context_cache()
+    chunks = [
+        _chunk("a#0", "ГК РФ", "Статья 330", "неустойка штраф пени за просрочку"),
+        _chunk("b#0", "ГК РФ", "Статья 395", "проценты за пользование средствами"),
+    ]
+    index = build_word_overlap_index(chunks)
+    calls = []
+    original = rag_module.search_norms_many
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rag_module, "search_norms_many", counting)
+    contract = "Договор предусматривает штраф за просрочку оплаты."
+
+    first = build_norm_context(contract, chunks, index)
+    second = build_norm_context(contract, chunks, index)
+
+    assert len(calls) == 1
+    assert [chunk.doc_id for chunk in first] == [
+        chunk.doc_id for chunk in second
+    ]
 
 
 def test_load_norm_documents_strips_navigation_lines(tmp_path):

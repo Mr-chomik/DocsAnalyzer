@@ -1,0 +1,59 @@
+{% from "partials/_icons.html" import icon %}
+{% if memory_error %}
+<div class="banner banner-error compact">
+  {{ icon("alert", 15) }} <span>{{ memory_error }}</span>
+</div>
+{% endif %}
+
+<form class="memory-form"
+      hx-post="/memory/request"
+      hx-target="#modal-root"
+      hx-swap="innerHTML">
+  <div class="settings-section">
+    <h3>Профиль</h3>
+    <label class="field">
+      <span>Как к вам обращаться</span>
+      <input type="text" name="name" value="{{ profile.name or '' }}"
+             placeholder="Имя" autocomplete="name">
+    </label>
+  </div>
+
+  <div class="settings-section">
+    <h3>Требования к договорам</h3>
+    <label class="field">
+      <span>По одному требованию в строке</span>
+      <textarea name="requirements" rows="4"
+                placeholder="Например: без 100% предоплаты">{{ (profile.contract_requirements or [])|join('\n') }}</textarea>
+    </label>
+  </div>
+
+  <button class="btn btn-primary btn-block" type="submit">
+    {{ icon("check", 16) }} Сохранить изменения
+  </button>
+</form>
+
+<div class="settings-section requirements">
+  <div class="requirements-head">
+    <span>Сохранённые требования</span>
+    <span class="tab-count">{{ (profile.contract_requirements or [])|length }}</span>
+  </div>
+  {% if profile.contract_requirements %}
+  <ul class="requirement-list">
+    {% for requirement in profile.contract_requirements %}
+    <li>
+      <span>{{ requirement }}</span>
+      <button class="icon-btn danger" type="button"
+              title="Удалить требование"
+              hx-post="/memory/delete-request"
+              hx-vals='{"index": {{ loop.index0 }}}'
+              hx-target="#modal-root"
+              hx-swap="innerHTML">
+        {{ icon("trash", 15) }}
+      </button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted small">Пока пусто. Добавьте первое требование в форме выше.</p>
+  {% endif %}
+</div>

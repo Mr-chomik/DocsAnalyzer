@@ -5,8 +5,9 @@
 
 ## Что делаем (Scope)
 
-- Веб-приложение на **Streamlit**: чат, диалоги, загрузка текстового PDF, панель источников,
-  кнопки подтверждения. Стек не заменять (FastAPI/Gradio — нет).
+- Веб-приложение: чат, диалоги, загрузка текстового PDF, панель источников,
+  кнопки подтверждения. Основной UI — FastAPI + Jinja2 + HTMX (`app/web/`),
+  Streamlit (`app/ui.py`) оставлен как legacy; обоснование — в SDD §6.1, §6.4.
 - 4 агента: Orchestrator (план + выбор модели fast/strong + агрегация), Safety (защита от
   промпт-инъекций в 4 точках), Legal (RAG по нормативке + цитаты), Financial (финансовые риски
   + MCP-проверка контрагента).
@@ -50,6 +51,8 @@
 ## Полезные ориентиры
 
 - Инфраструктура: `app/` (parser, guardrails, routing, rag, monitoring, cache, mcp_server),
-  агенты — `app/agents/`, пайплайн — `app/main.py`, UI — `app/ui.py`.
+  агенты — `app/agents/`, пайплайн — `app/main.py`, UI — `app/web/` (legacy `app/ui.py`),
+  бесплатная входная проверка запросов — `app/intake.py`, кэш повторных
+  запросов — `app/web/result_cache.py`, RAG-кэш — `app/rag.py`.
 - Тесты и запуск: `tests/`, `pytest.ini`; инструкция — `README.md`.
 - Окружение: conda-окружение `alisa-course` (Python 3.11); виртуальные окружения не используем.

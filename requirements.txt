@@ -5,3 +5,8 @@ pydantic==2.13.5
 mcp[cli]==1.30.0
 streamlit>=1.41
 pypdf>=5.0
+fastapi>=0.115
+uvicorn>=0.30
+jinja2>=3.1
+python-multipart>=0.0.9
+markdown>=3.7

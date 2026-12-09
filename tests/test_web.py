@@ -1,0 +1,564 @@
+import re
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.workspace as workspace_module
+import app.web.utils as web_utils
+from app.main import PipelineResult
+from app.memory import UserMemory
+from app.web.jobs import JobManager
+from app.web.result_cache import ResultCache
+from app.web.server import create_app
+from app.web.utils import dialogue_report, parse_sources, render_markdown
+
+REPORT = (
+    "# Итоговый отчёт\n\n"
+    "## Юридические риски\n\n"
+    "Срок оплаты завышен.\n\n"
+    "Источник: ГК РФ, статья 309, страница 12\n"
+    "Источник: ГК РФ, статья 309, страница 12\n"
+)
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    monkeypatch.setattr(workspace_module, "WORKSPACE_ROOT", root)
+    monkeypatch.setattr(web_utils, "WORKSPACE_ROOT", root)
+
+    memory = UserMemory(tmp_path / "user.json")
+    calls = {"count": 0}
+
+    def runner(
+        dialog_id,
+        query,
+        contract_text="",
+        *,
+        monitor=None,
+        client=None,
+        **kwargs,
+    ):
+        calls["count"] += 1
+        if "boom" in query:
+            raise RuntimeError("тестовая ошибка пайплайна")
+        if "inject" in query:
+            return PipelineResult(
+                status="blocked",
+                safety=[
+                    {
+                        "source": "user_message",
+                        "verdict": "suspicious",
+                        "reason": "промпт-инъекция",
+                    }
+                ],
+                notes=["Запрос содержит признаки промпт-инъекции и отклонён."],
+                metrics={"elapsed_seconds": 0.1, "total_tokens": 1, "cost_rub": 0},
+            )
+        workspace_module.Workspace(dialog_id).write("report", REPORT)
+        return PipelineResult(
+            status="ok",
+            report=REPORT,
+            plan={
+                "source": "heuristic",
+                "model": "fast",
+                "tasks": [
+                    {
+                        "agent": "legal",
+                        "model": "fast",
+                        "instruction": "Проверить сроки оплаты",
+                    }
+                ],
+                "topics": ["оплата"],
+            },
+            safety=[
+                {
+                    "source": "user_message",
+                    "verdict": "safe",
+                    "reason": "нет инъекций",
+                }
+            ],
+            notes=[],
+            metrics={
+                "elapsed_seconds": 1.2,
+                "total_tokens": 100,
+                "cost_rub": 0.05,
+                "calls": 1,
+                "errors": 0,
+                "unknown_usage_calls": 0,
+                "by_model": {
+                    "qwen3.6-35b-a3b": {
+                        "calls": 1,
+                        "prompt_tokens": 60,
+                        "completion_tokens": 40,
+                        "cost_rub": 0.05,
+                    }
+                },
+            },
+        )
+
+    jobs = JobManager(
+        runner=runner,
+        log_path=tmp_path / "events.jsonl",
+        cache=ResultCache(),
+    )
+    app = create_app(client=None, memory=memory, jobs=jobs)
+    return SimpleNamespace(
+        client=TestClient(app),
+        memory=memory,
+        root=root,
+        jobs=jobs,
+        app=app,
+        calls=calls,
+    )
+
+
+def _create_dialog(client) -> str:
+    response = client.post("/dialogs", follow_redirects=False)
+    assert response.status_code == 303
+    return response.headers["location"].rsplit("/", 1)[-1]
+
+
+def _job_id(html: str) -> str:
+    match = re.search(r"/jobs/([0-9a-f]+)", html)
+    assert match, html[:400]
+    return match.group(1)
+
+
+def _wait_job(client, job_id: str, dialog_id: str, marker: str, timeout: float = 5):
+    deadline = time.time() + timeout
+    response = None
+    while time.time() < deadline:
+        response = client.get(
+            f"/jobs/{job_id}", params={"dialog_id": dialog_id}
+        )
+        if marker in response.text:
+            return response
+        time.sleep(0.05)
+    assert response is not None
+    return response
+
+
+def test_landing_opens_new_dialog(web):
+    response = web.client.get("/")
+    assert response.status_code == 200
+    assert "DocsAnalyzer" in response.text
+    assert "Новый диалог" in response.text
+    assert "/static/css/app.css" in response.text
+    assert "Чем помочь с договором?" in response.text
+
+
+def test_healthz(web):
+    response = web.client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_create_dialog_redirects_to_page(web):
+    dialog_id = _create_dialog(web.client)
+    page = web.client.get(f"/dialogs/{dialog_id}")
+    assert page.status_code == 200
+    assert dialog_id in page.text
+    assert "Чем помочь с договором?" in page.text
+
+
+def test_invalid_dialog_id_returns_404(web):
+    assert web.client.get("/dialogs/bad%20id").status_code == 404
+
+
+def test_analyze_starts_job_and_returns_report(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+
+    query = "Какие юридические риски обычно бывают в договоре поставки?"
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": query},
+    )
+    assert response.status_code == 200
+    assert query in response.text
+    job_id = _job_id(response.text)
+
+    deadline = time.time() + 5
+    done = None
+    while time.time() < deadline:
+        done = client.get(f"/jobs/{job_id}", params={"dialog_id": dialog_id})
+        if "msg-assistant" in done.text:
+            break
+        time.sleep(0.05)
+
+    assert done is not None
+    assert "msg-assistant" in done.text
+    assert "Срок оплаты завышен" in done.text
+    assert "Источник" in done.text
+    # контекст обновляется OOB-фрагментом
+    assert "Источники отчёта" in done.text
+    assert "ГК РФ" in done.text
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert query in page.text
+    assert "Срок оплаты завышен" in page.text
+
+
+def test_repeated_query_uses_cached_report(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    query = "Какие юридические риски обычно бывают в договоре поставки?"
+
+    first = client.post(f"/dialogs/{dialog_id}/analyze", data={"query": query})
+    _wait_job(client, _job_id(first.text), dialog_id, "msg-assistant")
+    assert web.calls["count"] == 1
+
+    second = client.post(f"/dialogs/{dialog_id}/analyze", data={"query": query})
+    done = _wait_job(client, _job_id(second.text), dialog_id, "кэш")
+
+    assert web.calls["count"] == 1
+    assert "Срок оплаты завышен" in done.text
+    assert "Повторный запрос" in done.text
+
+
+def test_different_query_is_not_served_from_cache(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    first_query = "Какие юридические риски обычно бывают в договоре поставки?"
+    second_query = "Какие условия оплаты обычно бывают в договоре?"
+
+    first = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": first_query}
+    )
+    _wait_job(client, _job_id(first.text), dialog_id, "msg-assistant")
+
+    second = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": second_query}
+    )
+    _wait_job(client, _job_id(second.text), dialog_id, "msg-assistant")
+
+    assert web.calls["count"] == 2
+
+
+def test_job_error_is_rendered(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "Оцени риски, boom"}
+    )
+    done = _wait_job(client, _job_id(response.text), dialog_id, "banner-error")
+    assert "тестовая ошибка пайплайна" in done.text
+    assert "status-error" in done.text
+
+
+def test_blocked_result_is_rendered(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "Оцени риски, inject"}
+    )
+    done = _wait_job(client, _job_id(response.text), dialog_id, "banner-block")
+    assert "Анализ остановлен safety-агентом" in done.text
+    assert "status-blocked" in done.text
+
+
+def test_analyze_requires_query(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(f"/dialogs/{dialog_id}/analyze", data={"query": "  "})
+    assert "Опишите, что нужно проверить" in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_out_of_scope_request_is_refused_without_job(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Напиши код на Python для парсинга PDF"},
+    )
+    assert response.status_code == 200
+    assert "вне области DocsAnalyzer" in response.text
+    assert "reply-note" in response.text
+    assert "banner-warn" not in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_document_request_without_file_asks_to_attach(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь этот договор и найди риски"},
+    )
+    assert response.status_code == 200
+    assert "Нужен текст договора" in response.text
+    assert "Прикрепите файл" in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_theoretical_request_without_file_starts_job(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Что такое неустойка по договору поставки?"},
+    )
+    assert response.status_code == 200
+    assert "/jobs/" in response.text
+
+
+def test_small_talk_does_not_start_job(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "привет"}
+    )
+    assert "Чем я могу помочь" in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_casual_small_talk_does_not_start_job(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "Как дела?"}
+    )
+    assert "Я помогаю анализировать договоры" in response.text
+    assert "reply-note" in response.text
+    assert "status-declined" in response.text
+    assert "banner-warn" not in response.text
+    assert "+00:00" not in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_upload_broken_pdf_reports_error(web):
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор"},
+        files={"contract": ("scan.pdf", b"not a pdf at all", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "scan.pdf" in response.text
+    assert "PDF" in response.text
+    assert "/jobs/" not in response.text
+
+
+def test_unknown_job_returns_404(web):
+    assert web.client.get("/jobs/unknown").status_code == 404
+
+
+def test_panel_tabs_render(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Оцени риски по договору"},
+    )
+    for _ in range(50):
+        if any(job.status == "done" for job in web.jobs._jobs.values()):
+            break
+        time.sleep(0.05)
+
+    for tab, marker in (
+        ("sources", "Источники отчёта"),
+        ("monitoring", "Мониторинг сессии"),
+    ):
+        response = client.get(f"/dialogs/{dialog_id}/panel", params={"tab": tab})
+        assert response.status_code == 200
+        assert marker in response.text
+
+    fallback = client.get(f"/dialogs/{dialog_id}/panel", params={"tab": "unknown"})
+    assert "Источники отчёта" in fallback.text
+
+
+def test_memory_moved_to_settings_modal(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert "Настройки" in page.text
+    assert "Память пользователя" not in page.text
+
+    modal = client.get("/memory")
+    assert modal.status_code == 200
+    assert "Память и требования" in modal.text
+    assert "Сохранить изменения" in modal.text
+    assert "Подтверждение" not in modal.text
+
+
+def test_memory_write_requires_confirmation(web):
+    client = web.client
+    response = client.post(
+        "/memory/request",
+        data={"name": "Анна", "requirements": "без предоплаты\nсрок 30 дней"},
+    )
+    assert response.status_code == 200
+    assert "Сохранить память?" in response.text
+    assert not web.memory.path.exists()
+
+    action_id = re.search(
+        r"/memory/actions/([0-9a-f]+)/reject", response.text
+    ).group(1)
+    rejected = client.post(f"/memory/actions/{action_id}/reject")
+    assert "Изменения отклонены" in rejected.text
+    assert not web.memory.path.exists()
+
+
+def test_memory_approve_persists_profile(web):
+    client = web.client
+    response = client.post(
+        "/memory/request",
+        data={"name": "Анна", "requirements": "без предоплаты"},
+    )
+    action_id = re.search(
+        r"/memory/actions/([0-9a-f]+)/approve", response.text
+    ).group(1)
+    approved = client.post(f"/memory/actions/{action_id}/approve")
+    assert "Память обновлена" in approved.text
+    assert web.memory.load() == {
+        "name": "Анна",
+        "contract_requirements": ["без предоплаты"],
+    }
+    assert "без предоплаты" in approved.text
+
+
+def test_memory_delete_requires_confirmation(web):
+    web.memory.save(
+        {"name": "", "contract_requirements": ["первое", "второе"]}
+    )
+    client = web.client
+    request = client.post("/memory/delete-request", data={"index": 0})
+    assert "Удалить требование?" in request.text
+    assert web.memory.load()["contract_requirements"] == ["первое", "второе"]
+
+    action_id = re.search(
+        r"/memory/actions/([0-9a-f]+)/approve", request.text
+    ).group(1)
+    approved = client.post(f"/memory/actions/{action_id}/approve")
+    assert "Требование удалено" in approved.text
+    assert web.memory.load()["contract_requirements"] == ["второе"]
+
+
+def test_memory_delete_out_of_range(web):
+    response = web.client.post("/memory/delete-request", data={"index": 5})
+    assert "Требование не найдено" in response.text
+
+
+def test_unknown_confirmation_action_is_reported(web):
+    response = web.client.post("/memory/actions/unknown/approve")
+    assert "Запрос уже неактуален" in response.text
+
+
+def test_dialog_page_restores_saved_report(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    workspace_module.Workspace(dialog_id).write("report", REPORT)
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert "Срок оплаты завышен" in page.text
+    assert "ГК РФ" in page.text
+
+
+def test_rename_dialog_updates_title(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+
+    form = client.get(f"/dialogs/{dialog_id}/rename")
+    assert form.status_code == 200
+    assert "Переименовать чат" in form.text
+
+    renamed = client.post(
+        f"/dialogs/{dialog_id}/rename",
+        data={"title": "  Договор поставки № 42  "},
+    )
+    assert renamed.status_code == 204
+    assert renamed.headers["hx-redirect"] == f"/dialogs/{dialog_id}"
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert "Договор поставки № 42" in page.text
+
+    empty = client.post(
+        f"/dialogs/{dialog_id}/rename", data={"title": "   "}
+    )
+    assert empty.status_code == 200
+    assert "Название не может быть пустым" in empty.text
+
+
+def test_delete_dialog_requires_confirmation(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    path = workspace_module.Workspace(dialog_id)
+    path.write("report", REPORT)
+
+    request = client.get(f"/dialogs/{dialog_id}/delete-request")
+    assert request.status_code == 200
+    assert "Удалить диалог?" in request.text
+    assert "нельзя отменить" in request.text
+    assert path.path.exists()
+
+    action_id = re.search(
+        r"/dialogs/actions/([0-9a-f]+)/approve", request.text
+    ).group(1)
+    approved = client.post(f"/dialogs/actions/{action_id}/approve")
+    assert approved.status_code == 204
+    assert approved.headers["hx-redirect"] == "/"
+    assert not path.path.exists()
+
+
+def test_delete_dialog_can_be_rejected(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    workspace = workspace_module.Workspace(dialog_id)
+    workspace.write("report", REPORT)
+
+    request = client.get(f"/dialogs/{dialog_id}/delete-request")
+    action_id = re.search(
+        r"/dialogs/actions/([0-9a-f]+)/reject", request.text
+    ).group(1)
+    rejected = client.post(f"/dialogs/actions/{action_id}/reject")
+    assert rejected.status_code == 200
+    assert "Удаление отменено" in rejected.text
+    assert workspace.path.exists()
+
+
+def test_parse_sources_deduplicates_and_splits():
+    sources = parse_sources(REPORT)
+    assert len(sources) == 1
+    assert sources[0]["title"] == "ГК РФ"
+    assert sources[0]["detail"] == "статья 309, страница 12"
+
+
+def test_dialogue_report_hides_service_sections():
+    report = (
+        "# Итоговый отчёт\n\n"
+        "Запрос: проверь договор\n\n"
+        "## Краткое резюме\n\n"
+        "Есть два риска.\n\n"
+        "## Проверка цитат\n\n"
+        "Цитаты в порядке.\n\n"
+        "## Источники\n\n"
+        "- Источник: ГК РФ, статья 309\n"
+    )
+    result = dialogue_report(report)
+    assert "Запрос:" not in result
+    assert "Проверка цитат" not in result
+    assert "Источники" not in result
+    assert "# Итоговый отчёт" not in result
+    assert "Есть два риска." in result
+
+
+def test_render_markdown_escapes_model_html():
+    rendered = str(render_markdown("<script>alert(1)</script>\n\n**ok**"))
+    assert "<script>" not in rendered
+    assert "&lt;script&gt;" in rendered
+    assert "<strong>ok</strong>" in rendered
+
+
+def test_render_markdown_blocks_dangerous_links():
+    rendered = str(
+        render_markdown(
+            "[x](javascript:alert(1))\n\n"
+            "![i](data:text/html;base64,PHNjcmlwdD4=)\n\n"
+            "[ok](https://example.com/docs)"
+        )
+    )
+    assert "javascript:" not in rendered
+    assert "data:text/html" not in rendered
+    assert 'href="#"' in rendered
+    assert 'src="#"' in rendered
+    assert 'href="https://example.com/docs"' in rendered

@@ -1,0 +1,27 @@
+{% from "partials/_icons.html" import icon %}
+<div class="context-head">
+  <div class="context-tabs" role="tablist">
+    <button class="tab {% if tab == 'sources' %}active{% endif %}" type="button"
+            hx-get="/dialogs/{{ dialog_id }}/panel?tab=sources"
+            hx-target="#context" hx-swap="innerHTML">
+      Источники <span class="tab-count">{{ sources|length }}</span>
+    </button>
+    <button class="tab {% if tab == 'monitoring' %}active{% endif %}" type="button"
+            hx-get="/dialogs/{{ dialog_id }}/panel?tab=monitoring"
+            hx-target="#context" hx-swap="innerHTML">
+      Мониторинг
+    </button>
+  </div>
+  <button class="icon-btn context-close" type="button"
+          data-action="close-panels" title="Закрыть панель">
+    {{ icon("x", 15) }}
+  </button>
+</div>
+
+<div class="context-body">
+  {% if tab == "sources" %}
+    {% include "partials/_sources.html" %}
+  {% else %}
+    {% include "partials/_monitoring.html" %}
+  {% endif %}
+</div>

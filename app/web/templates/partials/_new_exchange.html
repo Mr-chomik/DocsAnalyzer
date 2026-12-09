@@ -1,0 +1,14 @@
+{% with m=user_message %}{% include "partials/_message.html" %}{% endwith %}
+{% if error_message %}
+  {% with m=error_message %}{% include "partials/_message.html" %}{% endwith %}
+  <span id="dialog-status" class="status-pill status-{{ error_message.status }}" hx-swap-oob="outerHTML">
+    {{ error_message.status|status_label }}
+  </span>
+{% elif intake_message %}
+  {% with m=intake_message %}{% include "partials/_message.html" %}{% endwith %}
+  <span id="dialog-status" class="status-pill status-{{ intake_message.status }}" hx-swap-oob="outerHTML">
+    {{ intake_message.status|status_label }}
+  </span>
+{% elif job %}
+  {% include "partials/_job_status.html" %}
+{% endif %}

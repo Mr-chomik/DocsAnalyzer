@@ -1,0 +1,18 @@
+{% with m=m %}{% include "partials/_message.html" %}{% endwith %}
+
+<span id="dialog-status" class="status-pill status-{{ m.status }}" hx-swap-oob="outerHTML">
+  {{ m.status|status_label }}
+</span>
+
+<div id="context" hx-swap-oob="innerHTML">
+  {% include "partials/_context.html" %}
+</div>
+
+<div id="toast-root" hx-swap-oob="beforeend">
+  <div class="toast toast-{% if m.status == 'ok' %}ok{% elif m.status == 'partial' %}warn{% else %}error{% endif %}">
+    {% if m.status == "ok" %}Анализ завершён.
+    {% elif m.status == "partial" %}Анализ завершён с замечаниями.
+    {% elif m.status == "blocked" %}Анализ остановлен safety-агентом.
+    {% else %}Анализ завершился с ошибкой.{% endif %}
+  </div>
+</div>

@@ -1,0 +1,66 @@
+{% from "partials/_icons.html" import icon %}
+{% if metrics %}
+<div class="panel-intro">
+  <span class="panel-icon">{{ icon("monitor", 18) }}</span>
+  <div>
+    <h3>Мониторинг сессии</h3>
+    <p>Расход последнего запуска: модели, токены, стоимость и ошибки.</p>
+  </div>
+</div>
+
+<div class="metric-grid">
+  <div class="metric">
+    <span>{{ icon("clock", 14) }} Время</span>
+    <strong>{{ metrics.get("elapsed_seconds", 0) }} с</strong>
+  </div>
+  <div class="metric">
+    <span>{{ icon("activity", 14) }} Токены</span>
+    <strong>{{ metrics.get("total_tokens", 0)|intspace }}</strong>
+  </div>
+  <div class="metric">
+    <span>{{ icon("coins", 14) }} Стоимость</span>
+    {% if metrics.get("unknown_usage_calls") %}
+    <strong>н/д</strong>
+    {% else %}
+    <strong>{{ metrics.get("cost_rub", 0)|money }}</strong>
+    {% endif %}
+  </div>
+  <div class="metric">
+    <span>{{ icon("message", 14) }} Вызовы</span>
+    <strong>{{ metrics.get("calls", 0) }}</strong>
+  </div>
+  <div class="metric">
+    <span>{{ icon("alert", 14) }} Ошибки</span>
+    <strong>{{ metrics.get("errors", 0) }}</strong>
+  </div>
+</div>
+
+{% if model_rows %}
+<table class="model-table">
+  <thead>
+    <tr><th>Модель</th><th>Вызовы</th><th>Токены</th><th>Стоимость</th></tr>
+  </thead>
+  <tbody>
+    {% for row in model_rows %}
+    <tr>
+      <td><code>{{ row.name }}</code></td>
+      <td>{{ row.calls }}</td>
+      <td>{{ row.tokens|intspace }}</td>
+      <td>{{ row.cost|money }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<p class="panel-foot">
+  {{ icon("file", 12) }} JSONL-лог: <code>logs/events.jsonl</code> · без секретов и полного текста договора
+</p>
+
+{% else %}
+<div class="empty-panel">
+  {{ icon("monitor", 26) }}
+  <h3>Метрик пока нет</h3>
+  <p>Запустите анализ — здесь появятся время, токены, стоимость и разбивка по моделям.</p>
+</div>
+{% endif %}

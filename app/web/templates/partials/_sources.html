@@ -1,0 +1,28 @@
+{% from "partials/_icons.html" import icon %}
+{% if sources %}
+<div class="panel-intro">
+  <span class="panel-icon">{{ icon("bookmark", 18) }}</span>
+  <div>
+    <h3>Источники отчёта</h3>
+    <p>Ссылки на нормы, извлечённые из финального ответа. Их можно сверить с корпусом в <code>docs/</code>.</p>
+  </div>
+</div>
+<ul class="source-list">
+  {% for source in sources %}
+  <li class="source-card">
+    <span class="source-index">{{ "%02d"|format(loop.index) }}</span>
+    <div class="source-text">
+      <strong>{{ source.title }}</strong>
+      {% if source.detail %}<span>{{ source.detail }}</span>{% endif %}
+      <code title="{{ source.raw }}">{{ source.raw }}</code>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty-panel">
+  {{ icon("bookmark", 26) }}
+  <h3>Источников пока нет</h3>
+  <p>После анализа здесь появятся статьи и страницы, на которые ссылается отчёт.</p>
+</div>
+{% endif %}

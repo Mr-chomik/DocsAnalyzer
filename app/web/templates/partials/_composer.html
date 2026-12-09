@@ -1,0 +1,26 @@
+{% from "partials/_icons.html" import icon %}
+<form class="composer"
+      hx-post="/dialogs/{{ dialog_id }}/analyze"
+      hx-target="#chat-stream"
+      hx-swap="beforeend"
+      hx-encoding="multipart/form-data"
+      hx-disabled-elt="find button[type='submit']">
+  <label class="attach" title="Прикрепить PDF с текстовым слоем">
+    <input type="file" name="contract" accept=".pdf,application/pdf" data-file-input>
+    {{ icon("paperclip", 18) }}
+    <span class="sr-only">Прикрепить PDF</span>
+  </label>
+  <div class="composer-field">
+    <textarea name="query" rows="1" required data-autogrow
+              placeholder="Спросите о договоре или загрузите PDF…"></textarea>
+    <span class="file-name" data-file-name>PDF не выбран</span>
+  </div>
+  <button class="btn btn-primary composer-send" type="submit" title="Отправить">
+    <span class="spinner htmx-indicator"></span>
+    {{ icon("send", 18) }}
+    <span class="sr-only">Запустить анализ</span>
+  </button>
+</form>
+<p class="composer-hint">
+  {{ icon("shield", 12) }} Запрос и документ проверяются safety-агентом · PDF только с текстовым слоем
+</p>

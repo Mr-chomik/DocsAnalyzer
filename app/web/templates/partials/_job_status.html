@@ -1,0 +1,36 @@
+{% from "partials/_icons.html" import icon %}
+<div id="job-{{ job.id }}" class="job-card"
+     hx-get="/jobs/{{ job.id }}?dialog_id={{ dialog_id }}"
+     hx-trigger="every 1.2s"
+     hx-swap="outerHTML">
+  <div class="job-head">
+    <span class="pulse"></span>
+    <strong>Агенты работают</strong>
+    <span class="muted">{{ job.elapsed_seconds }} с</span>
+  </div>
+
+  <ol class="timeline">
+    {% for step in steps %}
+    <li class="timeline-item timeline-{{ step.status }}">
+      <span class="timeline-dot">
+        {% if step.status == "done" %}{{ icon("check", 12) }}
+        {% elif step.status == "error" %}{{ icon("x", 12) }}
+        {% endif %}
+      </span>
+      <span class="timeline-label">{{ step.label }}</span>
+      {% if step.detail %}<span class="timeline-detail">{{ step.detail }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% set events = job.snapshot_events() %}
+  {% if events %}
+  <div class="job-events">
+    {% for event in events[-3:] %}
+    <span class="job-event">
+      {{ event.event }}{% if event.tool %} · {{ event.tool }}{% elif event.agent %} · {{ event.agent }}{% endif %}
+    </span>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
