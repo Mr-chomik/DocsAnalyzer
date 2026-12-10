@@ -37,17 +37,20 @@ from app.pdf import PdfError, extract_pdf_text
 from app.web.jobs import Job, JobManager
 from app.web.result_cache import ResultCache
 from app.web.utils import (
+    aggregate_message_metrics,
     dialog_ids,
     dialog_mtime,
     error_message,
     format_time,
     intake_message,
+    load_monitoring,
     message_from_report,
     message_from_result,
     model_rows,
     new_dialog_id,
     progress_steps,
     read_dialog_title,
+    record_monitoring,
     render_markdown,
     save_dialog_title,
     status_label,
@@ -213,13 +216,19 @@ def create_app(
     def context(dialog_id: str, tab: str = "sources") -> dict:
         messages = messages_for(dialog_id)
         last = last_assistant(messages) or {}
+        active_job = jobs.active_job_for(dialog_id)
+        metrics = load_monitoring(dialog_id) or aggregate_message_metrics(
+            messages
+        )
         return {
             "dialog_id": dialog_id,
             "tab": tab,
             "sources": last.get("sources", []),
-            "metrics": last.get("metrics", {}),
-            "model_rows": model_rows(last.get("metrics", {})),
-            "status": last.get("status", "idle"),
+            "metrics": metrics,
+            "model_rows": model_rows(metrics),
+            "status": (
+                "running" if active_job else last.get("status", "idle")
+            ),
         }
 
     def add_message(dialog_id: str, message: dict) -> None:
@@ -230,12 +239,12 @@ def create_app(
         messages = messages_for(dialog_id)
         last = last_assistant(messages) or {}
         title = dialog_title(dialog_id)
+        active_job = jobs.active_job_for(dialog_id)
         return {
             "dialog_id": dialog_id,
             "title": title,
             "dialogs": dialogs(),
             "messages": messages,
-            "status": last.get("status", "idle"),
             "client_error": client_error,
             "models": {
                 "fast": FAST_MODEL_NAME,
@@ -243,12 +252,19 @@ def create_app(
                 "guard": GUARD_MODEL_NAME,
             },
             **context(dialog_id, tab),
+            "status": (
+                "running" if active_job else last.get("status", "idle")
+            ),
+            "job": active_job,
+            "steps": progress_steps(active_job) if active_job else [],
         }
 
     def make_on_complete(dialog_id: str):
         def on_complete(job: Job) -> None:
             if job.result is not None:
-                add_message(dialog_id, message_from_result(job.result))
+                message = message_from_result(job.result)
+                add_message(dialog_id, message)
+                record_monitoring(dialog_id, message.get("metrics") or {})
             elif job.error:
                 add_message(dialog_id, error_message(job.error))
 

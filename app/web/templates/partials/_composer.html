@@ -13,7 +13,14 @@
   <div class="composer-field">
     <textarea name="query" rows="1" required data-autogrow
               placeholder="Спросите о договоре или загрузите PDF…"></textarea>
-    <span class="file-name" data-file-name>PDF не выбран</span>
+    <div class="attachment-preview" data-file-preview hidden>
+      {{ icon("file", 13) }}
+      <span class="attachment-name" data-file-name></span>
+      <button class="attachment-remove" type="button" data-file-clear
+              title="Убрать файл" aria-label="Убрать файл">
+        {{ icon("x", 13) }}
+      </button>
+    </div>
   </div>
   <button class="btn btn-primary composer-send" type="submit" title="Отправить">
     <span class="spinner htmx-indicator"></span>

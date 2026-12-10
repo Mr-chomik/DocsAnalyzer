@@ -102,6 +102,17 @@ class JobManager:
                 for job in self._jobs.values()
             )
 
+    def active_job_for(self, dialog_id: str) -> Job | None:
+        """Последняя незавершённая задача диалога (для восстановления статуса)."""
+        with self._lock:
+            active = [
+                job
+                for job in self._jobs.values()
+                if job.dialog_id == dialog_id
+                and job.status in {"queued", "running"}
+            ]
+        return active[-1] if active else None
+
     def start(
         self,
         dialog_id: str,

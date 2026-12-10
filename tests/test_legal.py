@@ -124,6 +124,43 @@ def test_legal_prompt_includes_corpus_gap():
     assert "аренда" in prompt
 
 
+def test_legal_screens_assembled_context_once_per_request():
+    chunks = _chunks()
+    calls = []
+
+    def context_screener(text):
+        calls.append(text)
+        return {"source": "rag_context", "verdict": "safe", "reason": "тест"}
+
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+        context_screener=context_screener,
+    )
+
+    assert len(calls) == 1
+    assert "Статья 330. Понятие неустойки" in calls[0]
+    assert "Источник: ГК РФ, Статья 330. Понятие неустойки" in report
+
+
+def test_legal_rejects_assembled_context_when_suspicious():
+    chunks = _chunks()
+
+    def context_screener(text):
+        return {"source": "rag_context", "verdict": "suspicious", "reason": "тест"}
+
+    report = legal.analyze(
+        "Штраф за просрочку оплаты.",
+        norms=chunks,
+        embedder=build_word_overlap_index(chunks),
+        context_screener=context_screener,
+    )
+
+    assert "Собранный контекст источников отклонён safety-агентом" in report
+    assert "Источник:" not in report
+
+
 def test_legal_drops_suspicious_norms_and_reports_them():
     chunks = _chunks()
 

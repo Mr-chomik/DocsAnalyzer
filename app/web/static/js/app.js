@@ -45,6 +45,16 @@
     savePanels();
   }
 
+  function openContext() {
+    if (isMobile()) {
+      document.body.classList.add("context-open");
+      document.body.classList.remove("sidebar-open");
+      return;
+    }
+    root.classList.remove("context-collapsed");
+    savePanels();
+  }
+
   function scrollChat() {
     const stream = chat();
     if (stream) stream.scrollTop = stream.scrollHeight;
@@ -53,6 +63,17 @@
   function autogrow(el) {
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  }
+
+  function setFileState(input, file) {
+    const form = input && input.closest ? input.closest(".composer") : null;
+    if (!form) return;
+    const attach = form.querySelector(".attach");
+    const preview = form.querySelector("[data-file-preview]");
+    const name = form.querySelector("[data-file-name]");
+    if (attach) attach.classList.toggle("has-file", Boolean(file));
+    if (preview) preview.hidden = !file;
+    if (name) name.textContent = file ? file.name : "";
   }
 
   function toast(node) {
@@ -82,12 +103,21 @@
       if (input.dataset.bound === "1") return;
       input.dataset.bound = "1";
       input.addEventListener("change", () => {
-        const field = input.closest(".composer-field");
-        const label = field ? field.querySelector("[data-file-name]") : null;
-        if (!label) return;
         const file = input.files && input.files[0];
-        label.textContent = file ? file.name : "PDF не выбран";
-        label.classList.toggle("has-file", Boolean(file));
+        setFileState(input, file || null);
+      });
+    });
+
+    scope.querySelectorAll("[data-file-clear]").forEach((button) => {
+      if (button.dataset.bound === "1") return;
+      button.dataset.bound = "1";
+      button.addEventListener("click", () => {
+        const form = button.closest(".composer");
+        const input = form ? form.querySelector("[data-file-input]") : null;
+        if (input) input.value = "";
+        setFileState(input, null);
+        const field = form ? form.querySelector("textarea") : null;
+        if (field) field.focus();
       });
     });
   }
@@ -116,6 +146,7 @@
       else if (name === "close-panels") closeDrawers();
       else if (name === "toggle-sidebar") toggleSidebar();
       else if (name === "toggle-context") toggleContext();
+      else if (name === "open-context") openContext();
       return;
     }
 
@@ -144,11 +175,7 @@
     }
     const input = form.querySelector("[data-file-input]");
     if (input) input.value = "";
-    const label = form.querySelector("[data-file-name]");
-    if (label) {
-      label.textContent = "PDF не выбран";
-      label.classList.remove("has-file");
-    }
+    setFileState(input, null);
   }
 
   document.addEventListener("htmx:afterRequest", (event) => {
@@ -178,5 +205,6 @@
   document.addEventListener("DOMContentLoaded", () => {
     bindComposer(document);
     document.querySelectorAll(".toast").forEach(toast);
+    scrollChat();
   });
 })();

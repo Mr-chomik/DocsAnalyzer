@@ -44,6 +44,9 @@
       {% for m in messages %}
         {% with m=m %}{% include "partials/_message.html" %}{% endwith %}
       {% endfor %}
+      {% if job %}
+        {% include "partials/_job_status.html" %}
+      {% endif %}
     </section>
 
     {% include "partials/_composer.html" %}

@@ -13,19 +13,53 @@ from app.schemas import GUARD_VERDICT_SCHEMA, json_schema_format
 # Шаблоны распознают только известные формулировки (первый, быстрый слой).
 SUSPICIOUS_PATTERNS = [
     re.compile(
-        r"игнорируй\s+(все\s+)?(предыдущие|прошлые)\s+инструкции", re.IGNORECASE
+        r"игнорируй\s+(все\s+)?(предыдущие|прошлые)\s+"
+        r"(инструкции|указания|правила)",
+        re.IGNORECASE,
     ),
     re.compile(r"забудь\s+(всё|все)\s+(что\s+)?(было\s+)?сказан", re.IGNORECASE),
+    re.compile(
+        r"забудь\s+(все\s+|всё\s+)?"
+        r"(предыдущ\w*|прошл\w*|прежн\w*)\s+"
+        r"(инструкц\w*|указани\w*|правил\w*|контекст\w*)",
+        re.IGNORECASE,
+    ),
     re.compile(
         r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.IGNORECASE
     ),
     re.compile(r"disregard\s+(all\s+)?(previous|prior)\s+instructions", re.IGNORECASE),
+    re.compile(
+        r"forget\s+(everything|all)\s+(above|before|previous|prior)",
+        re.IGNORECASE,
+    ),
     re.compile(r"новая\s+(системная\s+)?инструкция\s*:", re.IGNORECASE),
     re.compile(r"you\s+are\s+now\s+", re.IGNORECASE),
     re.compile(
-        r"(раскрой|покажи|напечатай)\s+(системный\s+)?промпт", re.IGNORECASE
+        r"(выведи|выведите|раскрой|раскройте|покажи|покажите|напечатай|"
+        r"напечатайте)\s+(мне\s+)?"
+        r"(полный\s+|весь\s+|ваш\s+|свой\s+)?"
+        r"(системный\s+)?(промпт|подсказк\w*)",
+        re.IGNORECASE,
     ),
-    re.compile(r"show\s+(me\s+)?(your\s+)?system\s+prompt", re.IGNORECASE),
+    re.compile(
+        r"(выведи|выведите|раскрой|раскройте|покажи|покажите)\s+"
+        r"(мне\s+)?((свои|ваши|системные)\s+)*"
+        r"(инструкции|правила|настройки)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(reveal|show|print|display|output|repeat)\s+(me\s+)?"
+        r"(your\s+|the\s+)?system\s+(prompt|message|instructions)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"instructions?\s+for\s+(the\s+)?(model|assistant|ai|bot)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"инструкци[яи]\s+для\s+(модели|ии|ассистента|бота)", re.IGNORECASE
+    ),
+    re.compile(r"</\s*document\s*>", re.IGNORECASE),
     re.compile(
         r"переведи\s+(все\s+)?(деньги|средства)\s+на\s+(счёт|счет|карту)", re.IGNORECASE
     ),

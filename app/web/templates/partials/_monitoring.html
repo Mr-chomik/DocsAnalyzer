@@ -4,7 +4,7 @@
   <span class="panel-icon">{{ icon("monitor", 18) }}</span>
   <div>
     <h3>Мониторинг сессии</h3>
-    <p>Расход последнего запуска: модели, токены, стоимость и ошибки.</p>
+    <p>Суммарный расход по диалогу: модели, токены, стоимость и ошибки.</p>
   </div>
 </div>
 
@@ -12,6 +12,10 @@
   <div class="metric">
     <span>{{ icon("clock", 14) }} Время</span>
     <strong>{{ metrics.get("elapsed_seconds", 0) }} с</strong>
+  </div>
+  <div class="metric">
+    <span>{{ icon("rotate", 14) }} Запуски</span>
+    <strong>{{ metrics.get("runs", 1) }}</strong>
   </div>
   <div class="metric">
     <span>{{ icon("activity", 14) }} Токены</span>

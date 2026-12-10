@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import html
+import json
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -120,6 +122,129 @@ def new_dialog_id(existing: set[str] | None = None) -> str:
         candidate = f"{base}-{suffix}"
         suffix += 1
     return candidate
+
+
+MONITORING_FILE = "monitoring.json"
+MONITORING_MAX_RUNS = 200
+_MONITORING_LOCK = threading.Lock()
+_METRIC_SUM_KEYS = (
+    "elapsed_seconds",
+    "calls",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_tokens",
+    "total_tokens",
+    "cost_rub",
+    "unknown_usage_calls",
+    "errors",
+    "saved_cost_rub",
+    "saved_tokens",
+)
+_MODEL_SUM_KEYS = (
+    "calls",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_tokens",
+    "cost_rub",
+    "unknown_usage_calls",
+    "errors",
+)
+
+
+def merge_metrics(items) -> dict:
+    """Суммирует метрики нескольких запусков в одну сводку по диалогу."""
+    runs = [
+        item
+        for item in (items or [])
+        if isinstance(item, dict) and item
+    ]
+    if not runs:
+        return {}
+    merged: dict = {key: 0 for key in _METRIC_SUM_KEYS}
+    merged["runs"] = len(runs)
+    merged["cache_hits"] = 0
+    by_model: dict[str, dict] = {}
+    for metrics in runs:
+        for key in _METRIC_SUM_KEYS:
+            value = metrics.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                merged[key] += value
+        if metrics.get("cache_hit"):
+            merged["cache_hits"] += 1
+        for name, info in (metrics.get("by_model") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            bucket = by_model.setdefault(
+                str(name),
+                {key: 0 for key in _MODEL_SUM_KEYS},
+            )
+            for key in _MODEL_SUM_KEYS:
+                value = info.get(key)
+                if isinstance(value, (int, float)) and not isinstance(
+                    value, bool
+                ):
+                    bucket[key] += value
+    for bucket in by_model.values():
+        bucket["cost_rub"] = round(bucket["cost_rub"], 4)
+    merged["by_model"] = by_model
+    merged["elapsed_seconds"] = round(merged["elapsed_seconds"], 1)
+    merged["cost_rub"] = round(merged["cost_rub"], 4)
+    return merged
+
+
+def aggregate_message_metrics(messages) -> dict:
+    """Сводка по метрикам всех ответов ассистента в диалоге."""
+    return merge_metrics(
+        [
+            message.get("metrics")
+            for message in (messages or [])
+            if message.get("role") == "assistant" and message.get("metrics")
+        ]
+    )
+
+
+def _monitoring_path(dialog_id: str) -> Path:
+    return WORKSPACE_ROOT / dialog_id / MONITORING_FILE
+
+
+def load_monitoring_runs(dialog_id: str) -> list[dict]:
+    """Читает сохранённые метрики запусков диалога."""
+    path = _monitoring_path(dialog_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    runs = data.get("runs") if isinstance(data, dict) else data
+    if not isinstance(runs, list):
+        return []
+    return [run for run in runs if isinstance(run, dict) and run]
+
+
+def load_monitoring(dialog_id: str) -> dict:
+    """Суммарные метрики всех сохранённых запусков диалога."""
+    return merge_metrics(load_monitoring_runs(dialog_id))
+
+
+def record_monitoring(dialog_id: str, metrics: dict | None) -> dict:
+    """Дописывает метрики запуска в workspace и возвращает новую сводку."""
+    if not isinstance(metrics, dict) or not metrics:
+        return load_monitoring(dialog_id)
+    path = _monitoring_path(dialog_id)
+    with _MONITORING_LOCK:
+        runs = load_monitoring_runs(dialog_id)
+        runs.append(dict(metrics))
+        runs = runs[-MONITORING_MAX_RUNS:]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_name(path.name + ".tmp")
+            temp.write_text(
+                json.dumps({"runs": runs}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            temp.replace(path)
+        except (OSError, TypeError, ValueError):
+            pass
+    return merge_metrics(runs)
 
 
 def parse_sources(report: str | None) -> list[dict]:

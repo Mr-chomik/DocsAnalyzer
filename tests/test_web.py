@@ -1,4 +1,5 @@
 import re
+import threading
 import time
 from types import SimpleNamespace
 
@@ -106,7 +107,7 @@ def web(tmp_path, monkeypatch):
         cache=ResultCache(),
     )
     app = create_app(client=None, memory=memory, jobs=jobs)
-    return SimpleNamespace(
+    namespace = SimpleNamespace(
         client=TestClient(app),
         memory=memory,
         root=root,
@@ -114,6 +115,20 @@ def web(tmp_path, monkeypatch):
         app=app,
         calls=calls,
     )
+    yield namespace
+
+    # Дожидаемся фоновых задач, пока workspace ещё указывает на tmp_path:
+    # иначе их on_complete может записать метрики в реальный workspace.
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        with jobs._lock:
+            active = any(
+                job.status in {"queued", "running"}
+                for job in jobs._jobs.values()
+            )
+        if not active:
+            break
+        time.sleep(0.05)
 
 
 def _create_dialog(client) -> str:
@@ -167,6 +182,62 @@ def test_create_dialog_redirects_to_page(web):
 
 def test_invalid_dialog_id_returns_404(web):
     assert web.client.get("/dialogs/bad%20id").status_code == 404
+
+
+def test_composer_shows_attachment_preview(web):
+    dialog_id = _create_dialog(web.client)
+    page = web.client.get(f"/dialogs/{dialog_id}")
+    assert "data-file-preview" in page.text
+    assert "data-file-clear" in page.text
+    assert "PDF не выбран" not in page.text
+
+
+def test_dialog_page_restores_running_job_after_reentry(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    release = threading.Event()
+    original_runner = web.jobs._runner
+    job_id = None
+
+    def slow_runner(
+        dialog_id,
+        query,
+        contract_text="",
+        *,
+        monitor=None,
+        client=None,
+        **kwargs,
+    ):
+        release.wait(5)
+        return PipelineResult(
+            status="ok",
+            report=REPORT,
+            metrics={"elapsed_seconds": 0.1},
+        )
+
+    web.jobs._runner = slow_runner
+    try:
+        response = client.post(
+            f"/dialogs/{dialog_id}/analyze",
+            data={
+                "query": (
+                    "Какие юридические риски обычно бывают "
+                    "в договоре поставки?"
+                )
+            },
+        )
+        job_id = _job_id(response.text)
+        page = client.get(f"/dialogs/{dialog_id}")
+
+        assert "Агенты работают" in page.text
+        assert f"/jobs/{job_id}" in page.text
+        assert "status-running" in page.text
+        assert "Проверка безопасности" in page.text
+    finally:
+        release.set()
+        web.jobs._runner = original_runner
+
+    _wait_job(client, job_id, dialog_id, "msg-assistant")
 
 
 def test_analyze_starts_job_and_returns_report(web):
@@ -364,6 +435,58 @@ def test_panel_tabs_render(web):
 
     fallback = client.get(f"/dialogs/{dialog_id}/panel", params={"tab": "unknown"})
     assert "Источники отчёта" in fallback.text
+
+
+def test_sources_chip_opens_context_panel(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Оцени риски по договору"},
+    )
+    _wait_job(client, _job_id(response.text), dialog_id, "msg-assistant")
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert 'data-action="open-context"' in page.text
+    assert f"/dialogs/{dialog_id}/panel?tab=sources" in page.text
+
+
+def test_monitoring_accumulates_and_survives_reopen(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    for query in (
+        "Оцени риски по договору",
+        "Проверь сроки оплаты",
+    ):
+        response = client.post(
+            f"/dialogs/{dialog_id}/analyze",
+            data={"query": query},
+        )
+        _wait_job(client, _job_id(response.text), dialog_id, "msg-assistant")
+
+    panel = client.get(
+        f"/dialogs/{dialog_id}/panel", params={"tab": "monitoring"}
+    )
+    assert "Суммарный расход по диалогу" in panel.text
+    assert re.search(r"Запуски</span>\s*<strong>2</strong>", panel.text)
+    assert "200" in panel.text
+    assert "0.10 ₽" in panel.text
+
+    # Новый процесс: чаты в памяти пусты, метрики читаются из workspace.
+    reopened = TestClient(
+        create_app(
+            client=None,
+            memory=web.memory,
+            jobs=JobManager(cache=ResultCache()),
+        )
+    )
+    restored = reopened.get(
+        f"/dialogs/{dialog_id}/panel", params={"tab": "monitoring"}
+    )
+    assert restored.status_code == 200
+    assert "Суммарный расход по диалогу" in restored.text
+    assert "200" in restored.text
+    assert "0.10 ₽" in restored.text
 
 
 def test_memory_moved_to_settings_modal(web):

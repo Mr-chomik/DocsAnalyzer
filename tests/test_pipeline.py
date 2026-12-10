@@ -1,4 +1,5 @@
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -457,3 +458,84 @@ def test_pipeline_stops_when_token_budget_exceeded(tmp_path):
     assert budget.exhausted is True
     assert result.status == "partial"
     assert any("лимит токенов" in note.lower() for note in result.notes)
+
+
+def test_run_agents_uses_one_deadline_for_all_agents(monkeypatch):
+    import app.main as main_module
+
+    def slow(*args, **kwargs):
+        time.sleep(1.0)
+        return "поздний отчёт"
+
+    monkeypatch.setattr(main_module.legal, "analyze", slow)
+    monkeypatch.setattr(main_module.financial, "analyze", slow)
+
+    started = time.monotonic()
+    results, errors = main_module._run_agents(
+        "Договор поставки.",
+        [],
+        client=None,
+        timeout_seconds=0.15,
+    )
+    elapsed = time.monotonic() - started
+
+    assert results == {}
+    assert set(errors) == {"legal", "finance"}
+    # Два зависших агента не должны растянуть ожидание до 2 * timeout.
+    assert elapsed < 0.6
+
+
+def test_run_agents_passes_rag_context_screener_to_legal(monkeypatch):
+    import app.main as main_module
+
+    captured = {}
+
+    def fake_legal(*args, **kwargs):
+        captured.update(kwargs)
+        return "## Юридические риски\n\nРиск."
+
+    monkeypatch.setattr(main_module.legal, "analyze", fake_legal)
+
+    def marker(text):
+        return {"source": "rag_context", "verdict": "safe", "reason": "тест"}
+
+    results, errors = main_module._run_agents(
+        "Договор поставки.",
+        [],
+        client=None,
+        timeout_seconds=1.0,
+        rag_context_screener=marker,
+        plan={"tasks": [{"agent": "legal", "model": "strong"}]},
+    )
+
+    assert errors == {}
+    assert results["legal"].startswith("## Юридические риски")
+    assert captured["context_screener"] is marker
+
+
+def test_run_agents_does_not_wait_for_hung_agent(monkeypatch):
+    import app.main as main_module
+
+    def fast(*args, **kwargs):
+        return "## Юридические риски\n\nРиск."
+
+    def slow(*args, **kwargs):
+        time.sleep(1.0)
+        return "поздний отчёт"
+
+    monkeypatch.setattr(main_module.legal, "analyze", fast)
+    monkeypatch.setattr(main_module.financial, "analyze", slow)
+
+    started = time.monotonic()
+    results, errors = main_module._run_agents(
+        "Договор поставки.",
+        [],
+        client=None,
+        timeout_seconds=0.2,
+    )
+    elapsed = time.monotonic() - started
+
+    assert results["legal"].startswith("## Юридические риски")
+    assert "finance" in errors
+    # shutdown(wait=False): ответ не ждёт завершения зависшего потока.
+    assert elapsed < 0.7

@@ -79,6 +79,7 @@
       {% endif %}
       {% if m.sources %}
       <button class="chip chip-link" type="button"
+              data-action="open-context"
               hx-get="/dialogs/{{ dialog_id }}/panel?tab=sources"
               hx-target="#context" hx-swap="innerHTML">
         {{ icon("bookmark", 13) }} {{ m.sources|length }} источников
