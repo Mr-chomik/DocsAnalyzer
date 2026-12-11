@@ -66,6 +66,20 @@ def status_label(status: str | None) -> str:
     return STATUS_LABELS.get(status or "idle", status or "Ожидание")
 
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def asset_version() -> str:
+    """Метка версии CSS/JS, чтобы браузер не показывал устаревшие файлы."""
+    latest = 0.0
+    for name in ("css/app.css", "js/app.js"):
+        try:
+            latest = max(latest, (STATIC_DIR / name).stat().st_mtime)
+        except OSError:
+            continue
+    return str(int(latest))
+
+
 def dialog_ids() -> list[str]:
     """Существующие диалоги: каталоги workspace с отчётом или планом."""
     if not WORKSPACE_ROOT.exists():
@@ -82,11 +96,68 @@ def dialog_ids() -> list[str]:
 
 
 def dialog_mtime(dialog_id: str) -> str:
+    """Короткая метка времени диалога для списка слева."""
+    moment = dialog_updated_at(dialog_id)
+    now = datetime.now()
+    if moment.date() == now.date():
+        return moment.strftime("%H:%M")
+    if moment.year == now.year:
+        return moment.strftime("%d.%m")
+    return moment.strftime("%d.%m.%Y")
+
+
+_RU_MONTHS = (
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
+)
+
+
+def dialog_updated_at(dialog_id: str) -> datetime:
+    """Локальное время последней активности в каталоге диалога."""
     path = WORKSPACE_ROOT / dialog_id
-    if not path.exists():
-        return ""
-    stamp = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-    return stamp.strftime("%d.%m.%Y %H:%M")
+    try:
+        stamps = [path.stat().st_mtime]
+        stamps.extend(
+            child.stat().st_mtime
+            for child in path.iterdir()
+            if child.is_file()
+        )
+        return datetime.fromtimestamp(max(stamps))
+    except OSError:
+        return datetime.now()
+
+
+def dialog_date_group(
+    moment: datetime | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Группа диалога для списка: сегодня, вчера, неделя, месяц."""
+    moment = moment or datetime.now()
+    current = now or datetime.now()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
+    if current.tzinfo is not None:
+        current = current.astimezone().replace(tzinfo=None)
+    days = (current.date() - moment.date()).days
+    if days <= 0:
+        return "Сегодня"
+    if days == 1:
+        return "Вчера"
+    if days < 7:
+        return "Предыдущие 7 дней"
+    if days < 30:
+        return "Предыдущие 30 дней"
+    return f"{_RU_MONTHS[moment.month - 1]} {moment.year}"
 
 
 def read_dialog_title(dialog_id: str) -> str:

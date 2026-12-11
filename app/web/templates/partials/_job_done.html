@@ -1,9 +1,5 @@
 {% with m=m %}{% include "partials/_message.html" %}{% endwith %}
 
-<span id="dialog-status" class="status-pill status-{{ m.status }}" hx-swap-oob="outerHTML">
-  {{ m.status|status_label }}
-</span>
-
 <div id="context" hx-swap-oob="innerHTML">
   {% include "partials/_context.html" %}
 </div>

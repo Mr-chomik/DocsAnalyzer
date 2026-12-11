@@ -1,6 +1,8 @@
+import os
 import re
 import threading
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +15,12 @@ from app.memory import UserMemory
 from app.web.jobs import JobManager
 from app.web.result_cache import ResultCache
 from app.web.server import create_app
-from app.web.utils import dialogue_report, parse_sources, render_markdown
+from app.web.utils import (
+    dialog_date_group,
+    dialogue_report,
+    parse_sources,
+    render_markdown,
+)
 
 REPORT = (
     "# Итоговый отчёт\n\n"
@@ -180,6 +187,46 @@ def test_create_dialog_redirects_to_page(web):
     assert "Чем помочь с договором?" in page.text
 
 
+def test_dialog_date_group_labels():
+    now = datetime(2026, 12, 10, 12, 0)
+    assert dialog_date_group(now, now) == "Сегодня"
+    assert dialog_date_group(now - timedelta(days=1), now) == "Вчера"
+    assert (
+        dialog_date_group(now - timedelta(days=3), now)
+        == "Предыдущие 7 дней"
+    )
+    assert (
+        dialog_date_group(now - timedelta(days=12), now)
+        == "Предыдущие 30 дней"
+    )
+    assert dialog_date_group(now - timedelta(days=35), now) == "Ноябрь 2026"
+
+
+def test_sidebar_groups_dialogs_by_date(web):
+    now = datetime.now()
+    for name, days in (
+        ("today-chat", 0),
+        ("yesterday-chat", 1),
+        ("week-chat", 3),
+    ):
+        path = web.root / name
+        path.mkdir()
+        report = path / "report.md"
+        report.write_text("# Отчёт\n", encoding="utf-8")
+        stamp = (now - timedelta(days=days)).timestamp()
+        os.utime(report, (stamp, stamp))
+        os.utime(path, (stamp, stamp))
+
+    page = web.client.get("/dialogs/today-chat")
+    assert page.status_code == 200
+    assert "Сегодня" in page.text
+    assert "Вчера" in page.text
+    assert "Предыдущие 7 дней" in page.text
+    assert "<details" in page.text
+    assert 'data-group="Сегодня"' in page.text
+    assert 'data-group="Вчера"' in page.text
+
+
 def test_invalid_dialog_id_returns_404(web):
     assert web.client.get("/dialogs/bad%20id").status_code == 404
 
@@ -231,7 +278,7 @@ def test_dialog_page_restores_running_job_after_reentry(web):
 
         assert "Агенты работают" in page.text
         assert f"/jobs/{job_id}" in page.text
-        assert "status-running" in page.text
+        assert "dialog-status" not in page.text
         assert "Проверка безопасности" in page.text
     finally:
         release.set()
@@ -390,7 +437,6 @@ def test_casual_small_talk_does_not_start_job(web):
     )
     assert "Я помогаю анализировать договоры" in response.text
     assert "reply-note" in response.text
-    assert "status-declined" in response.text
     assert "banner-warn" not in response.text
     assert "+00:00" not in response.text
     assert "/jobs/" not in response.text

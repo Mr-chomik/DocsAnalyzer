@@ -23,12 +23,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from app.config import (
-    FAST_MODEL_NAME,
-    GUARD_MODEL_NAME,
-    STRONG_MODEL_NAME,
-    build_client,
-)
+from app.config import build_client
 from app.confirm import ConfirmationGate
 from app.intake import check_request
 from app.memory import MemoryError, UserMemory, _validate as validate_profile
@@ -38,8 +33,11 @@ from app.web.jobs import Job, JobManager
 from app.web.result_cache import ResultCache
 from app.web.utils import (
     aggregate_message_metrics,
+    asset_version,
+    dialog_date_group,
     dialog_ids,
     dialog_mtime,
+    dialog_updated_at,
     error_message,
     format_time,
     intake_message,
@@ -62,6 +60,7 @@ TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 TEMPLATES.env.filters["markdown"] = render_markdown
 TEMPLATES.env.filters["status_label"] = status_label
 TEMPLATES.env.filters["humantime"] = format_time
+TEMPLATES.env.globals["asset_version"] = asset_version
 
 
 def _intspace(value) -> str:
@@ -180,6 +179,7 @@ def create_app(
                 "id": name,
                 "title": dialog_title(name),
                 "mtime": dialog_mtime(name),
+                "updated_at": dialog_updated_at(name),
                 "draft": False,
             }
             for name in current
@@ -188,11 +188,23 @@ def create_app(
                 "id": name,
                 "title": dialog_title(name),
                 "mtime": "",
+                "updated_at": dialog_updated_at(name),
                 "draft": True,
             }
             for name in extra
         ]
+        items.sort(key=lambda item: item["updated_at"], reverse=True)
+        for item in items:
+            item["group"] = dialog_date_group(item["updated_at"])
         return items
+
+    def dialog_groups() -> list[dict]:
+        groups: list[dict] = []
+        for item in dialogs():
+            if not groups or groups[-1]["label"] != item["group"]:
+                groups.append({"label": item["group"], "dialogs": []})
+            groups[-1]["dialogs"].append(item)
+        return groups
 
     def messages_for(dialog_id: str) -> list[dict]:
         with chat_lock:
@@ -216,7 +228,6 @@ def create_app(
     def context(dialog_id: str, tab: str = "sources") -> dict:
         messages = messages_for(dialog_id)
         last = last_assistant(messages) or {}
-        active_job = jobs.active_job_for(dialog_id)
         metrics = load_monitoring(dialog_id) or aggregate_message_metrics(
             messages
         )
@@ -226,9 +237,6 @@ def create_app(
             "sources": last.get("sources", []),
             "metrics": metrics,
             "model_rows": model_rows(metrics),
-            "status": (
-                "running" if active_job else last.get("status", "idle")
-            ),
         }
 
     def add_message(dialog_id: str, message: dict) -> None:
@@ -237,24 +245,15 @@ def create_app(
 
     def page_context(dialog_id: str, tab: str = "sources") -> dict:
         messages = messages_for(dialog_id)
-        last = last_assistant(messages) or {}
         title = dialog_title(dialog_id)
         active_job = jobs.active_job_for(dialog_id)
         return {
             "dialog_id": dialog_id,
             "title": title,
-            "dialogs": dialogs(),
+            "dialog_groups": dialog_groups(),
             "messages": messages,
             "client_error": client_error,
-            "models": {
-                "fast": FAST_MODEL_NAME,
-                "strong": STRONG_MODEL_NAME,
-                "guard": GUARD_MODEL_NAME,
-            },
             **context(dialog_id, tab),
-            "status": (
-                "running" if active_job else last.get("status", "idle")
-            ),
             "job": active_job,
             "steps": progress_steps(active_job) if active_job else [],
         }

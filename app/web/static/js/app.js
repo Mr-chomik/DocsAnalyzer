@@ -127,6 +127,42 @@
     if (modal) modal.innerHTML = "";
   }
 
+  const GROUPS_KEY = "da.collapsed-groups";
+
+  function readCollapsedGroups() {
+    try {
+      const raw = localStorage.getItem(GROUPS_KEY);
+      const value = raw ? JSON.parse(raw) : [];
+      return Array.isArray(value) ? value : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function saveCollapsedGroups(labels) {
+    try {
+      localStorage.setItem(GROUPS_KEY, JSON.stringify(labels));
+    } catch (error) {}
+  }
+
+  function bindDialogGroups(scope) {
+    if (!scope || !scope.querySelectorAll) return;
+    const collapsed = new Set(readCollapsedGroups());
+    scope.querySelectorAll("details.dialog-group").forEach((group) => {
+      if (group.dataset.bound === "1") return;
+      group.dataset.bound = "1";
+      const label = group.dataset.group || "";
+      const hasActive = Boolean(group.querySelector(".dialog-link.active"));
+      group.open = hasActive || !collapsed.has(label);
+      group.addEventListener("toggle", () => {
+        const current = new Set(readCollapsedGroups());
+        if (group.open) current.delete(label);
+        else current.add(label);
+        saveCollapsedGroups(Array.from(current));
+      });
+    });
+  }
+
   document.addEventListener("click", (event) => {
     const example = event.target.closest("[data-example]");
     if (example) {
@@ -188,6 +224,7 @@
     const target = event.detail && event.detail.target;
     if (!target) return;
     bindComposer(target);
+    bindDialogGroups(target);
     target.querySelectorAll(".toast").forEach(toast);
     if (target.id === "chat-stream") {
       const empty = target.querySelector(".empty-chat");
@@ -204,6 +241,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     bindComposer(document);
+    bindDialogGroups(document);
     document.querySelectorAll(".toast").forEach(toast);
     scrollChat();
   });

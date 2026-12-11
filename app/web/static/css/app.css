@@ -147,7 +147,21 @@ button { cursor: pointer; }
   margin: 0 0 6px; padding: 0 8px; font-size: 0.68rem; font-weight: 600;
   letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
 }
-.dialog-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dialog-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dialog-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dialog-group-label {
+  display: flex; align-items: center; gap: 5px;
+  margin: 0 0 2px; padding: 4px 8px; border-radius: 6px;
+  color: var(--muted); font-size: 0.66rem; font-weight: 600;
+  letter-spacing: .03em; cursor: pointer; user-select: none;
+  list-style: none; transition: background .14s ease, color .14s ease;
+}
+.dialog-group-label:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.dialog-group-label::-webkit-details-marker { display: none; }
+.dialog-group-label::marker { content: ""; }
+.dialog-group-label:hover { background: var(--panel); color: var(--text-soft); }
+.dialog-group-label .icon { flex: 0 0 auto; transition: transform .15s ease; }
+.dialog-group:not([open]) .dialog-group-label .icon { transform: rotate(-90deg); }
 .dialog-row { position: relative; min-width: 0; }
 .dialog-link {
   display: flex; align-items: center; gap: 9px; padding: 8px 54px 8px 9px;
@@ -186,14 +200,6 @@ button { cursor: pointer; }
 }
 .sidebar-settings:hover { background: var(--panel); color: var(--text); }
 .sidebar-settings .icon { color: var(--muted); }
-
-.sidebar-footer {
-  display: flex; flex-direction: column; gap: 2px; padding: 10px 10px 2px;
-  border-top: 1px solid var(--border-soft);
-  color: var(--muted); font-size: 0.66rem; font-family: var(--mono);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.sidebar-footer span { overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-collapsed .sidebar {
   padding-left: 0; padding-right: 0; border-right: 0;
@@ -480,11 +486,6 @@ button { cursor: pointer; }
 .empty-panel .icon { color: #545c69; margin-bottom: 9px; }
 .empty-panel h3 { margin: 0 0 5px; color: var(--text-soft); font-size: 0.86rem; }
 .empty-panel p { margin: 0; font-size: 0.75rem; line-height: 1.5; max-width: 250px; }
-.panel-foot {
-  display: flex; align-items: center; gap: 5px; margin: 14px 0 0;
-  color: var(--muted); font-size: 0.68rem; line-height: 1.5; flex-wrap: wrap;
-}
-.panel-foot code { font-size: 0.66rem; }
 
 .source-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
 .source-card {
