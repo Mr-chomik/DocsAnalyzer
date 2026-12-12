@@ -1,8 +1,18 @@
+{% from "partials/_icons.html" import icon %}
 {% with m=user_message %}{% include "partials/_message.html" %}{% endwith %}
 {% if error_message %}
   {% with m=error_message %}{% include "partials/_message.html" %}{% endwith %}
 {% elif intake_message %}
   {% with m=intake_message %}{% include "partials/_message.html" %}{% endwith %}
 {% elif job %}
+  {% if warning_message %}
+  <div class="banner banner-warn">
+    {{ icon("alert", 18) }}
+    <div>
+      <strong>Договор длиннее лимита.</strong>
+      <span>{{ warning_message }}</span>
+    </div>
+  </div>
+  {% endif %}
   {% include "partials/_job_status.html" %}
 {% endif %}

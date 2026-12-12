@@ -65,15 +65,51 @@
     el.style.height = Math.min(el.scrollHeight, 160) + "px";
   }
 
-  function setFileState(input, file) {
+  function selectedFiles(input) {
+    return input && input.files ? Array.from(input.files) : [];
+  }
+
+  function replaceFiles(input, files) {
+    if (!input) return;
+    try {
+      const transfer = new DataTransfer();
+      files.forEach((file) => transfer.items.add(file));
+      input.files = transfer.files;
+    } catch (error) {
+      // Браузер не разрешает менять FileList: лимит всё равно проверит сервер.
+    }
+  }
+
+  function renderFiles(input, limitReached) {
     const form = input && input.closest ? input.closest(".composer") : null;
     if (!form) return;
     const attach = form.querySelector(".attach");
     const preview = form.querySelector("[data-file-preview]");
-    const name = form.querySelector("[data-file-name]");
-    if (attach) attach.classList.toggle("has-file", Boolean(file));
-    if (preview) preview.hidden = !file;
-    if (name) name.textContent = file ? file.name : "";
+    const template = form.querySelector("[data-file-template]");
+    const limit = form.querySelector("[data-file-limit]");
+    const files = selectedFiles(input);
+    if (attach) attach.classList.toggle("has-file", files.length > 0);
+    if (limit) limit.hidden = !limitReached;
+    if (!preview || !template) return;
+    preview.replaceChildren();
+    files.forEach((file, index) => {
+      const node = template.content.firstElementChild.cloneNode(true);
+      const name = node.querySelector("[data-file-item-name]");
+      if (name) {
+        name.textContent = file.name;
+        name.title = file.name;
+      }
+      const remove = node.querySelector("[data-file-remove]");
+      if (remove) {
+        remove.addEventListener("click", () => {
+          const rest = selectedFiles(input).filter((_, i) => i !== index);
+          replaceFiles(input, rest);
+          renderFiles(input, false);
+        });
+      }
+      preview.appendChild(node);
+    });
+    preview.hidden = files.length === 0;
   }
 
   function toast(node) {
@@ -103,22 +139,13 @@
       if (input.dataset.bound === "1") return;
       input.dataset.bound = "1";
       input.addEventListener("change", () => {
-        const file = input.files && input.files[0];
-        setFileState(input, file || null);
+        const maxFiles = Number(input.dataset.maxFiles) || 3;
+        const files = selectedFiles(input);
+        const tooMany = files.length > maxFiles;
+        if (tooMany) replaceFiles(input, files.slice(0, maxFiles));
+        renderFiles(input, tooMany);
       });
-    });
-
-    scope.querySelectorAll("[data-file-clear]").forEach((button) => {
-      if (button.dataset.bound === "1") return;
-      button.dataset.bound = "1";
-      button.addEventListener("click", () => {
-        const form = button.closest(".composer");
-        const input = form ? form.querySelector("[data-file-input]") : null;
-        if (input) input.value = "";
-        setFileState(input, null);
-        const field = form ? form.querySelector("textarea") : null;
-        if (field) field.focus();
-      });
+      renderFiles(input, false);
     });
   }
 
@@ -211,7 +238,7 @@
     }
     const input = form.querySelector("[data-file-input]");
     if (input) input.value = "";
-    setFileState(input, null);
+    renderFiles(input, false);
   }
 
   document.addEventListener("htmx:afterRequest", (event) => {

@@ -16,6 +16,8 @@ from app.web.jobs import JobManager
 from app.web.result_cache import ResultCache
 from app.web.server import create_app
 from app.web.utils import (
+    combine_contract_text,
+    contract_limit_warning,
     dialog_date_group,
     dialogue_report,
     parse_sources,
@@ -39,7 +41,7 @@ def web(tmp_path, monkeypatch):
     monkeypatch.setattr(web_utils, "WORKSPACE_ROOT", root)
 
     memory = UserMemory(tmp_path / "user.json")
-    calls = {"count": 0}
+    calls = {"count": 0, "contracts": [], "queries": []}
 
     def runner(
         dialog_id,
@@ -51,6 +53,8 @@ def web(tmp_path, monkeypatch):
         **kwargs,
     ):
         calls["count"] += 1
+        calls["contracts"].append(contract_text)
+        calls["queries"].append(query)
         if "boom" in query:
             raise RuntimeError("тестовая ошибка пайплайна")
         if "inject" in query:
@@ -98,7 +102,7 @@ def web(tmp_path, monkeypatch):
                 "errors": 0,
                 "unknown_usage_calls": 0,
                 "by_model": {
-                    "qwen3.6-35b-a3b": {
+                    "aliceai-llm-flash": {
                         "calls": 1,
                         "prompt_tokens": 60,
                         "completion_tokens": 40,
@@ -235,8 +239,74 @@ def test_composer_shows_attachment_preview(web):
     dialog_id = _create_dialog(web.client)
     page = web.client.get(f"/dialogs/{dialog_id}")
     assert "data-file-preview" in page.text
-    assert "data-file-clear" in page.text
+    assert "data-file-template" in page.text
+    assert "data-file-remove" in page.text
+    assert 'data-max-files="3"' in page.text
+    assert "multiple" in page.text
+    assert "не более 3 PDF" in page.text
     assert "PDF не выбран" not in page.text
+
+
+def test_combine_contract_text_keeps_single_document_as_is():
+    assert combine_contract_text([("договор.pdf", "  текст  ")]) == "  текст  "
+
+
+def test_combine_contract_text_marks_multiple_documents():
+    combined = combine_contract_text(
+        [("a.pdf", "Первый"), ("b.pdf", "Второй")]
+    )
+    assert "=== Документ: a.pdf ===" in combined
+    assert "=== Документ: b.pdf ===" in combined
+    assert combined.index("Первый") < combined.index("Второй")
+
+
+def test_upload_three_contracts_starts_one_job(web, monkeypatch):
+    def fake_extract(stream):
+        return "Текст " + stream.read().decode("utf-8")
+
+    monkeypatch.setattr("app.web.server.extract_pdf_text", fake_extract)
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Сравни условия трёх договоров"},
+        files=[
+            ("contract", ("a.pdf", b"AAA", "application/pdf")),
+            ("contract", ("b.pdf", b"BBB", "application/pdf")),
+            ("contract", ("c.pdf", b"CCC", "application/pdf")),
+        ],
+    )
+    assert response.status_code == 200
+    for name in ("a.pdf", "b.pdf", "c.pdf"):
+        assert name in response.text
+    assert response.text.count('class="chip chip-file"') == 3
+    _wait_job(
+        client, _job_id(response.text), dialog_id, "msg-assistant"
+    )
+    combined = web.calls["contracts"][-1]
+    assert "=== Документ: a.pdf ===" in combined
+    assert "=== Документ: b.pdf ===" in combined
+    assert "=== Документ: c.pdf ===" in combined
+    assert "AAA" in combined and "BBB" in combined and "CCC" in combined
+
+
+def test_more_than_three_contracts_is_rejected(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договоры"},
+        files=[
+            ("contract", (f"{index}.pdf", b"data", "application/pdf"))
+            for index in range(1, 5)
+        ],
+    )
+    assert response.status_code == 200
+    assert "не более 3 PDF" in response.text
+    assert "/jobs/" not in response.text
+    for index in range(1, 5):
+        assert f"{index}.pdf" in response.text
+    assert web.calls["count"] == 0
 
 
 def test_dialog_page_restores_running_job_after_reentry(web):
@@ -455,6 +525,34 @@ def test_upload_broken_pdf_reports_error(web):
     assert "/jobs/" not in response.text
 
 
+def test_contract_limit_warning_text():
+    from app.config import MAX_CONTRACT_CHARS
+
+    assert contract_limit_warning("короткий договор") is None
+    text = contract_limit_warning("x" * (MAX_CONTRACT_CHARS + 1))
+    assert "24 000" in text
+    assert "первые 24 000" in text
+
+
+def test_long_contract_shows_limit_warning(web, monkeypatch):
+    from app.config import MAX_CONTRACT_CHARS
+
+    long_text = "Договор поставки. " * (MAX_CONTRACT_CHARS // 10 + 10)
+    monkeypatch.setattr(
+        "app.web.server.extract_pdf_text", lambda data: long_text
+    )
+    dialog_id = _create_dialog(web.client)
+    response = web.client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор"},
+        files={"contract": ("long.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert "banner-warn" in response.text
+    assert "Договор длиннее лимита" in response.text
+    assert "первые 24 000" in response.text
+
+
 def test_unknown_job_returns_404(web):
     assert web.client.get("/jobs/unknown").status_code == 404
 
@@ -517,6 +615,10 @@ def test_monitoring_accumulates_and_survives_reopen(web):
     assert re.search(r"Запуски</span>\s*<strong>2</strong>", panel.text)
     assert "200" in panel.text
     assert "0.10 ₽" in panel.text
+    # В таблице — человекочитаемое название модели и её идентификатор.
+    assert "Alice AI LLM Flash" in panel.text
+    assert "aliceai-llm-flash" in panel.text
+    assert "Тарифы Yandex AI Studio" in panel.text
 
     # Новый процесс: чаты в памяти пусты, метрики читаются из workspace.
     reopened = TestClient(

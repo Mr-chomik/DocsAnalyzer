@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 
 from app.agents.report_utils import requirements_check_markdown
-from app.config import STRONG_MODEL
+from app.config import MAX_CONTRACT_CHARS, STRONG_MODEL
 from app.monitoring import BudgetExceededError, call_tool, create_completion
 from app.parser import checked_message, read_field
 from app.rag import (
@@ -25,7 +25,6 @@ from app.rag import (
 )
 from app.workspace import PROJECT_ROOT
 
-MAX_CONTRACT_CHARS = 24_000
 MAX_NORMS_CHARS = 18_000
 MAX_OUTPUT_TOKENS = 2_000
 

@@ -42,8 +42,8 @@ def test_token_limit_blocks_new_model_calls():
 
 def test_cost_limit_blocks_new_model_calls():
     budget = SessionBudget(max_steps=10, max_tokens=10_000, max_cost_rub=0.01)
-    budget.record_usage("qwen3.6-35b-a3b", _usage(1000, 1000))
-    assert budget.cost_rub == pytest.approx(0.5)
+    budget.record_usage("yandexgpt-5.1", _usage(1000, 1000))
+    assert budget.cost_rub == pytest.approx(1.6)
     with pytest.raises(BudgetExceededError) as exc:
         budget.check()
     assert "бюджет сессии" in str(exc.value).lower()

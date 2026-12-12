@@ -33,15 +33,24 @@ EVENTS_PATH = LOGS_DIR / "events.jsonl"
 MAX_LOG_TEXT = 500
 MAX_ERROR_CHARS = 300
 
-# Тарифы (₽ за 1k токенов). Для strong-модели — предварительные,
-# TODO: уточнить по актуальному прайсу (SDD §17).
+# Тарифы Yandex AI Studio, синхронный режим: ₽ за 1000 токенов с НДС.
+# Источник — прайс «Цены в рублях» в AI Studio, сверено 2026-12-12.
+# Учитываем только модели, которые использует проект: если переопределить имя
+# в .env на модель вне списка, её расход будет помечен как неизвестный.
+# Цена токенов инструментов в прайсе отличается от входных и в estimate_cost
+# не участвует: вызовы функций учитываются отдельной ставкой.
 PRICING = {
-    "qwen3.6-35b-a3b": {"input": 0.2, "cached": 0.05, "output": 0.3},
-    "qwen3-235b-a22b-fp8": {"input": 1.0, "cached": 0.25, "output": 2.0},
-    "yandexgpt-5-pro": {"input": 1.2, "cached": 1.2, "output": 1.2},
+    "aliceai-llm-flash": {"input": 0.1, "cached": 0.025, "output": 0.2},
     "yandexgpt-5.1": {"input": 0.8, "cached": 0.8, "output": 0.8},
 }
-PRICING_DATE = "2026-12-02"
+PRICING_DATE = "2026-12-12"
+
+# Человекочитаемые названия моделей: в интерфейсе показываем их, а короткий
+# идентификатор оставляем в подсказке, чтобы модель можно было переопределить.
+MODEL_LABELS = {
+    "aliceai-llm-flash": "Alice AI LLM Flash",
+    "yandexgpt-5.1": "YandexGPT Pro 5.1",
+}
 
 # Ключи, значения которых нельзя писать в лог даже частично.
 _SECRET_KEYS = {
@@ -85,6 +94,12 @@ class LoggingError(RuntimeError):
 def model_name(model):
     """Вытаскивает короткое имя модели из URI вида gpt://folder/model/latest."""
     return model.rstrip("/").removesuffix("/latest").removesuffix("/rc").split("/")[-1]
+
+
+def model_label(model) -> str:
+    """Человекочитаемое название модели для интерфейса."""
+    name = model_name(model)
+    return MODEL_LABELS.get(name, name)
 
 
 def estimate_cost(usage, model):

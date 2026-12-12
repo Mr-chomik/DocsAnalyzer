@@ -31,7 +31,7 @@ class Job:
     id: str
     dialog_id: str
     query: str
-    contract_name: str | None = None
+    contract_names: list[str] = field(default_factory=list)
     status: str = "queued"
     created_at: str = field(default_factory=_now_iso)
     started_at: float | None = None
@@ -119,7 +119,7 @@ class JobManager:
         query: str,
         contract_text: str = "",
         *,
-        contract_name: str | None = None,
+        contract_names: list[str] | None = None,
         on_complete: Callable[[Job], None] | None = None,
         cache_key: str | None = None,
         **kwargs: Any,
@@ -128,7 +128,7 @@ class JobManager:
             id=uuid.uuid4().hex[:12],
             dialog_id=dialog_id,
             query=query,
-            contract_name=contract_name,
+            contract_names=list(contract_names or []),
         )
         with self._lock:
             self._jobs[job.id] = job

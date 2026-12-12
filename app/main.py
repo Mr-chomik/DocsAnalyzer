@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from app import mcp_client
 from app.agents import financial, legal, orchestrator, safety
 from app.budget import SessionBudget, with_budget
+from app.config import MAX_CONTRACT_CHARS
 from app.memory import UserMemory
 from app.monitoring import (
     BudgetExceededError,
@@ -55,6 +56,17 @@ def _task_instruction(plan: dict | None, agent: str) -> str | None:
         if task.get("agent") == agent:
             return task.get("instruction")
     return None
+
+
+def _contract_limit_note(contract_text: str) -> str | None:
+    """Предупреждение, если договор длиннее лимита и агенты увидят не весь текст."""
+    if len(contract_text) <= MAX_CONTRACT_CHARS:
+        return None
+    limit = f"{MAX_CONTRACT_CHARS:,}".replace(",", " ")
+    return (
+        f"Договор длиннее {limit} символов: агенты анализируют только первые "
+        f"{limit}; условия в конце документа не проверялись."
+    )
 
 
 def _run_agents(
@@ -393,6 +405,9 @@ def run_pipeline(
     )
 
     notes: list[str] = []
+    limit_note = _contract_limit_note(contract_text)
+    if limit_note:
+        notes.append(limit_note)
     if any(verdict["verdict"] != "safe" for verdict in verdicts):
         notes.append("Часть входных данных помечена safety-агентом как подозрительная.")
     if any(verdict.get("degraded") for verdict in verdicts):

@@ -23,17 +23,19 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from app.config import build_client
+from app.config import MAX_CONTRACT_FILES, build_client
 from app.confirm import ConfirmationGate
 from app.intake import check_request
 from app.memory import MemoryError, UserMemory, _validate as validate_profile
-from app.monitoring import EventLogger, SessionMonitor
+from app.monitoring import EventLogger, PRICING_DATE, SessionMonitor
 from app.pdf import PdfError, extract_pdf_text
 from app.web.jobs import Job, JobManager
 from app.web.result_cache import ResultCache
 from app.web.utils import (
     aggregate_message_metrics,
     asset_version,
+    combine_contract_text,
+    contract_limit_warning,
     dialog_date_group,
     dialog_ids,
     dialog_mtime,
@@ -237,6 +239,7 @@ def create_app(
             "sources": last.get("sources", []),
             "metrics": metrics,
             "model_rows": model_rows(metrics),
+            "pricing_date": PRICING_DATE,
         }
 
     def add_message(dialog_id: str, message: dict) -> None:
@@ -256,6 +259,7 @@ def create_app(
             **context(dialog_id, tab),
             "job": active_job,
             "steps": progress_steps(active_job) if active_job else [],
+            "max_attachments": MAX_CONTRACT_FILES,
         }
 
     def make_on_complete(dialog_id: str):
@@ -420,7 +424,7 @@ def create_app(
         request: Request,
         dialog_id: str,
         query: str = Form(""),
-        contract: UploadFile | None = File(None),
+        contract: list[UploadFile] | None = File(None),
     ):
         _workspace(dialog_id)
         query = (query or "").strip()
@@ -434,19 +438,44 @@ def create_app(
                 },
             )
 
-        contract_text = ""
-        contract_name = None
-        if contract is not None and contract.filename:
-            contract_name = contract.filename
-            data = await contract.read()
+        uploads = [item for item in (contract or []) if item.filename]
+        attachment_names = [item.filename for item in uploads]
+
+        if len(uploads) > MAX_CONTRACT_FILES:
+            user_message = {
+                "role": "user",
+                "content": query,
+                "created_at": "",
+                "attachments": attachment_names,
+            }
+            add_message(dialog_id, user_message)
+            return TEMPLATES.TemplateResponse(
+                request,
+                "partials/_new_exchange.html",
+                {
+                    "dialog_id": dialog_id,
+                    "user_message": user_message,
+                    "error_message": error_message(
+                        f"Можно прикрепить не более {MAX_CONTRACT_FILES} PDF "
+                        f"за один раз, выбрано {len(uploads)}."
+                    ),
+                    "job": None,
+                },
+            )
+
+        documents: list[tuple[str, str]] = []
+        for upload in uploads:
+            data = await upload.read()
             try:
-                contract_text = extract_pdf_text(io.BytesIO(data))
+                documents.append(
+                    (upload.filename, extract_pdf_text(io.BytesIO(data)))
+                )
             except PdfError as exc:
                 user_message = {
                     "role": "user",
                     "content": query,
                     "created_at": "",
-                    "attachment": contract_name,
+                    "attachments": attachment_names,
                 }
                 add_message(dialog_id, user_message)
                 return TEMPLATES.TemplateResponse(
@@ -455,14 +484,19 @@ def create_app(
                     {
                         "dialog_id": dialog_id,
                         "user_message": user_message,
-                        "error_message": error_message(str(exc)),
+                        "error_message": error_message(
+                            f"Файл «{upload.filename}»: {exc}"
+                        ),
                         "job": None,
                     },
                 )
+
+        contract_text = combine_contract_text(documents)
+        if documents:
             with chat_lock:
                 contract_cache[dialog_id] = {
                     "text": contract_text,
-                    "name": contract_name,
+                    "names": attachment_names,
                 }
 
         with chat_lock:
@@ -470,6 +504,10 @@ def create_app(
         effective_contract = contract_text or (
             cached_contract.get("text") if cached_contract else ""
         )
+        effective_names = attachment_names or (
+            cached_contract.get("names", []) if cached_contract else []
+        )
+        warning_message = contract_limit_warning(effective_contract)
 
         decision = check_request(
             query, has_contract=bool(effective_contract)
@@ -489,7 +527,7 @@ def create_app(
             "role": "user",
             "content": query,
             "created_at": "",
-            "attachment": contract_name,
+            "attachments": attachment_names,
         }
         add_message(dialog_id, user_message)
 
@@ -517,7 +555,7 @@ def create_app(
             dialog_id,
             query,
             effective_contract,
-            contract_name=contract_name,
+            contract_names=effective_names,
             on_complete=make_on_complete(dialog_id),
             client=client,
             cache_key=ResultCache.key(
@@ -538,6 +576,7 @@ def create_app(
                 "intake_message": None,
                 "job": job,
                 "steps": progress_steps(job),
+                "warning_message": warning_message,
             },
         )
 

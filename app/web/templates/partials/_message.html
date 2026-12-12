@@ -4,9 +4,12 @@
   <div class="msg-body">
     <div class="bubble">{{ m.content }}</div>
     <div class="msg-meta">
-      {% if m.attachment %}
-      <span class="chip">{{ icon("file", 13) }} {{ m.attachment }}</span>
-      {% endif %}
+      {% set files = m.attachments or ([m.attachment] if m.attachment else []) %}
+      {% for file in files %}
+      <span class="chip chip-file" title="{{ file }}">
+        {{ icon("file", 13) }}<span class="chip-name">{{ file }}</span>
+      </span>
+      {% endfor %}
       {% if m.created_at %}<time>{{ m.created_at|humantime }}</time>{% endif %}
     </div>
   </div>

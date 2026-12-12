@@ -12,6 +12,8 @@ from pathlib import Path
 import markdown
 from markupsafe import Markup
 
+from app.config import MAX_CONTRACT_CHARS
+from app.monitoring import model_label
 from app.workspace import WORKSPACE_ROOT
 
 SOURCE_RE = re.compile(r"Источник:\s*(.+)")
@@ -41,6 +43,39 @@ AGENT_LABELS = {
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def contract_limit_warning(text: str) -> str | None:
+    """Предупреждение, если договор длиннее лимита, который видят агенты."""
+    if len(text) <= MAX_CONTRACT_CHARS:
+        return None
+    limit = f"{MAX_CONTRACT_CHARS:,}".replace(",", " ")
+    total = f"{len(text):,}".replace(",", " ")
+    return (
+        f"Текст договора — {total} символов, лимит — {limit}. "
+        f"Агенты проанализируют только первые {limit} символов; "
+        "условия ближе к концу документа останутся без проверки."
+    )
+
+
+def combine_contract_text(documents: list[tuple[str, str]]) -> str:
+    """Склеивает несколько PDF в один текст с заголовками по именам файлов.
+
+    Для одного документа текст возвращается без изменений: так сохраняется
+    прежнее поведение и кэш повторных запросов. Имена файлов — недоверенные
+    данные, поэтому переносы строк и лишние пробелы в них схлопываются.
+    """
+    cleaned: list[tuple[str, str]] = []
+    for name, text in documents:
+        safe_name = " ".join((name or "").split())[:160] or "без имени"
+        cleaned.append((safe_name, text))
+    if len(cleaned) == 1:
+        return cleaned[0][1]
+    parts = [
+        f"=== Документ: {name} ===\n{text.strip()}"
+        for name, text in cleaned
+    ]
+    return "\n\n".join(parts)
 
 
 def format_time(value: str | None) -> str:
@@ -567,6 +602,7 @@ def model_rows(metrics: dict) -> list[dict]:
         rows.append(
             {
                 "name": name,
+                "label": model_label(name),
                 "calls": info.get("calls", 0),
                 "tokens": (info.get("prompt_tokens", 0) or 0)
                 + (info.get("completion_tokens", 0) or 0),

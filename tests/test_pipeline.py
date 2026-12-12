@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import FAST_MODEL
+from app.config import FAST_MODEL, MAX_CONTRACT_CHARS
 from app.main import run_pipeline
 from app.memory import UserMemory
 from app.parser import as_client
@@ -36,6 +36,22 @@ def test_pipeline_writes_all_documents(tmp_path):
         assert workspace.exists(name)
     assert "Юридические риски" in result.report
     assert "Финансовые риски" in result.report
+
+
+def test_pipeline_warns_when_contract_exceeds_limit(tmp_path):
+    workspace = _workspace(tmp_path)
+    contract = "Договор поставки. " * (MAX_CONTRACT_CHARS // 10 + 10)
+    result = run_pipeline(
+        "dialog-1",
+        "Проверь договор",
+        contract,
+        memory=UserMemory(tmp_path / "user.json"),
+        workspace=workspace,
+    )
+    assert result.status == "ok"
+    assert any(
+        "длиннее" in note.lower() and "24 000" in note for note in result.notes
+    )
 
 
 def test_pipeline_applies_user_requirements(tmp_path):

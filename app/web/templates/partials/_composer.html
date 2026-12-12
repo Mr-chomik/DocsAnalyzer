@@ -5,22 +5,29 @@
       hx-swap="beforeend"
       hx-encoding="multipart/form-data"
       hx-disabled-elt="find button[type='submit']">
-  <label class="attach" title="Прикрепить PDF с текстовым слоем">
-    <input type="file" name="contract" accept=".pdf,application/pdf" data-file-input>
+  <label class="attach" title="Прикрепить PDF (до {{ max_attachments|default(3) }})">
+    <input type="file" name="contract" accept=".pdf,application/pdf" multiple
+           data-file-input data-max-files="{{ max_attachments|default(3) }}">
     {{ icon("paperclip", 18) }}
     <span class="sr-only">Прикрепить PDF</span>
   </label>
   <div class="composer-field">
     <textarea name="query" rows="1" required data-autogrow
               placeholder="Спросите о договоре или загрузите PDF…"></textarea>
-    <div class="attachment-preview" data-file-preview hidden>
-      {{ icon("file", 13) }}
-      <span class="attachment-name" data-file-name></span>
-      <button class="attachment-remove" type="button" data-file-clear
-              title="Убрать файл" aria-label="Убрать файл">
-        {{ icon("x", 13) }}
-      </button>
-    </div>
+    <div class="attachment-preview" data-file-preview hidden></div>
+    <template data-file-template>
+      <div class="attachment-item">
+        {{ icon("file", 13) }}
+        <span class="attachment-name" data-file-item-name></span>
+        <button class="attachment-remove" type="button" data-file-remove
+                title="Убрать файл" aria-label="Убрать файл">
+          {{ icon("x", 13) }}
+        </button>
+      </div>
+    </template>
+    <p class="attachment-limit" data-file-limit hidden role="alert">
+      Можно прикрепить не более {{ max_attachments|default(3) }} PDF: лишние файлы не добавлены.
+    </p>
   </div>
   <button class="btn btn-primary composer-send" type="submit" title="Отправить">
     <span class="spinner htmx-indicator"></span>
@@ -29,5 +36,5 @@
   </button>
 </form>
 <p class="composer-hint">
-  {{ icon("shield", 12) }} Запрос и документ проверяются safety-агентом · PDF только с текстовым слоем
+  {{ icon("shield", 12) }} Запрос и документ проверяются safety-агентом · PDF только с текстовым слоем · до {{ max_attachments|default(3) }} файлов
 </p>

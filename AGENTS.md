@@ -5,7 +5,7 @@
 
 ## Что делаем (Scope)
 
-- Веб-приложение: чат, диалоги, загрузка текстового PDF, панель источников,
+- Веб-приложение: чат, диалоги, загрузка до трёх текстовых PDF, панель источников,
   кнопки подтверждения. Основной UI — FastAPI + Jinja2 + HTMX (`app/web/`),
   Streamlit (`app/ui.py`) оставлен как legacy; обоснование — в SDD §6.1, §6.4.
 - 4 агента: Orchestrator (план + выбор модели fast/strong + агрегация), Safety (защита от
@@ -29,9 +29,11 @@
 - **Не** менять провайдера моделей: только Yandex Foundation Models.
   Имена моделей задаются в `.env` (`YANDEX_FAST_MODEL`, `YANDEX_STRONG_MODEL`,
   `YANDEX_GUARD_MODEL`, `YANDEX_FALLBACK_MODEL`); по умолчанию fast
-  `qwen3.6-35b-a3b`, strong `yandexgpt-5-pro`, safety-классификатор
-  `yandexgpt-5.1` (модель `qwen3-235b-a22b-fp8` недоступна в текущем каталоге
-  и даёт 403), fallback `yandexgpt`.
+  `aliceai-llm-flash` (Orchestrator: план и резюме), strong `yandexgpt-5.1`
+  (Legal и Financial), safety-классификатор тоже `aliceai-llm-flash`, fallback
+  `yandexgpt-5.1`. Тарифы и обоснование выбора — `app/monitoring.py` (PRICING)
+  и SDD §9, §17; модели с длинным reasoning упираются в лимит вывода отчёта
+  2000 токенов, поэтому на Legal/Financial выбран `yandexgpt-5.1`.
 - **Не** выносить секреты из `.env` в код, логи, README; `.env.example` — только названия ключей.
 
 ## Правила работы

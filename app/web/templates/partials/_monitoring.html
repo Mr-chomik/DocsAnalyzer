@@ -47,7 +47,10 @@
   <tbody>
     {% for row in model_rows %}
     <tr>
-      <td><code>{{ row.name }}</code></td>
+      <td>
+        <span class="model-label">{{ row.label }}</span>
+        {% if row.label != row.name %}<code class="model-id">{{ row.name }}</code>{% endif %}
+      </td>
       <td>{{ row.calls }}</td>
       <td>{{ row.tokens|intspace }}</td>
       <td>{{ row.cost|money }}</td>
@@ -55,6 +58,12 @@
     {% endfor %}
   </tbody>
 </table>
+<p class="muted small model-note">
+  Тарифы Yandex AI Studio
+</p>
+<p class="muted small model-note">
+  обновлено {{ pricing_date }}
+</p>
 {% endif %}
 
 {% else %}
