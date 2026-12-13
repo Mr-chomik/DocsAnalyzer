@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 
 import app.workspace as workspace_module
 import app.web.utils as web_utils
+from app.extract import DocumentText
 from app.main import PipelineResult
 from app.memory import UserMemory
+from app.ocr import OcrError
 from app.web.jobs import JobManager
 from app.web.result_cache import ResultCache
 from app.web.server import create_app
@@ -244,6 +246,8 @@ def test_composer_shows_attachment_preview(web):
     assert 'data-max-files="3"' in page.text
     assert "multiple" in page.text
     assert "не более 3 PDF" in page.text
+    assert "data-file-type" in page.text
+    assert "image/png" in page.text
     assert "PDF не выбран" not in page.text
 
 
@@ -261,10 +265,10 @@ def test_combine_contract_text_marks_multiple_documents():
 
 
 def test_upload_three_contracts_starts_one_job(web, monkeypatch):
-    def fake_extract(stream):
-        return "Текст " + stream.read().decode("utf-8")
+    def fake_extract(data, filename):
+        return DocumentText(text="Текст " + data.decode("utf-8"))
 
-    monkeypatch.setattr("app.web.server.extract_pdf_text", fake_extract)
+    monkeypatch.setattr("app.web.server.extract_document_text", fake_extract)
     client = web.client
     dialog_id = _create_dialog(client)
     response = client.post(
@@ -539,7 +543,8 @@ def test_long_contract_shows_limit_warning(web, monkeypatch):
 
     long_text = "Договор поставки. " * (MAX_CONTRACT_CHARS // 10 + 10)
     monkeypatch.setattr(
-        "app.web.server.extract_pdf_text", lambda data: long_text
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text=long_text),
     )
     dialog_id = _create_dialog(web.client)
     response = web.client.post(
@@ -551,6 +556,56 @@ def test_long_contract_shows_limit_warning(web, monkeypatch):
     assert "banner-warn" in response.text
     assert "Договор длиннее лимита" in response.text
     assert "первые 24 000" in response.text
+
+
+def test_scan_upload_shows_ocr_banner_and_keeps_note(web, monkeypatch):
+    note = "«scan.png»: изображение распознано через Yandex Vision OCR."
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(
+            text="Распознанный текст скана",
+            ocr_used=True,
+            ocr_pages=1,
+            pages_total=1,
+            note=note,
+        ),
+    )
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь скан договора"},
+        files={"contract": ("scan.png", b"fake-image", "image/png")},
+    )
+    assert response.status_code == 200
+    assert "banner-info" in response.text
+    assert "Скан распознан" in response.text
+    assert "Yandex Vision OCR" in response.text
+    assert "scan.png" in response.text
+    _wait_job(client, _job_id(response.text), dialog_id, "msg-assistant")
+
+    page = client.get(f"/dialogs/{dialog_id}")
+    assert note in page.text
+    assert web.calls["contracts"][-1] == "Распознанный текст скана"
+
+
+def test_scan_ocr_failure_reports_file_and_does_not_start_job(web, monkeypatch):
+    def fail(data, filename):
+        raise OcrError("Распознавание сканов не настроено")
+
+    monkeypatch.setattr("app.web.server.extract_document_text", fail)
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь скан договора"},
+        files={"contract": ("scan.png", b"fake-image", "image/png")},
+    )
+    assert response.status_code == 200
+    assert "scan.png" in response.text
+    assert "не настроено" in response.text
+    assert "/jobs/" not in response.text
+    assert web.calls["count"] == 0
 
 
 def test_unknown_job_returns_404(web):
@@ -723,6 +778,50 @@ def test_dialog_page_restores_saved_report(web):
     page = client.get(f"/dialogs/{dialog_id}")
     assert "Срок оплаты завышен" in page.text
     assert "ГК РФ" in page.text
+
+
+def test_dialog_page_restores_query_from_old_report(web):
+    client = web.client
+    dialog_id = _create_dialog(client)
+    workspace_module.Workspace(dialog_id).write(
+        "report",
+        "# Отчёт о рисках\n\n"
+        "Запрос: проверь договор поставки\n\n"
+        "## Краткое резюме\n\n"
+        "Есть риск просрочки.\n",
+    )
+
+    fresh = TestClient(create_app(client=None, memory=web.memory, jobs=web.jobs))
+    page = fresh.get(f"/dialogs/{dialog_id}")
+
+    assert 'class="msg msg-user"' in page.text
+    assert "проверь договор поставки" in page.text
+    assert "Есть риск просрочки." in page.text
+
+
+def test_chat_history_survives_restart(web, monkeypatch):
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text="Текст договора"),
+    )
+    client = web.client
+    dialog_id = _create_dialog(client)
+    response = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор поставки"},
+        files=[("contract", ("dogovor.pdf", b"data", "application/pdf"))],
+    )
+    _wait_job(client, _job_id(response.text), dialog_id, "msg-assistant")
+
+    history = web.root / dialog_id / "messages.json"
+    assert history.exists()
+
+    fresh = TestClient(create_app(client=None, memory=web.memory, jobs=web.jobs))
+    page = fresh.get(f"/dialogs/{dialog_id}")
+
+    assert 'class="msg msg-user"' in page.text
+    assert "Проверь договор поставки" in page.text
+    assert "Срок оплаты завышен" in page.text
 
 
 def test_rename_dialog_updates_title(web):

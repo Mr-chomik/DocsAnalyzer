@@ -80,16 +80,30 @@
     }
   }
 
-  function renderFiles(input, limitReached) {
+  function fileExtension(file) {
+    const parts = String(file.name || "").toLowerCase().split(".");
+    return parts.length > 1 ? parts.pop() : "";
+  }
+
+  function allowedTypes(input) {
+    return String(input && input.dataset ? input.dataset.fileTypes : "")
+      .split(",")
+      .map((type) => type.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function renderFiles(input, limitReached, typeRejected) {
     const form = input && input.closest ? input.closest(".composer") : null;
     if (!form) return;
     const attach = form.querySelector(".attach");
     const preview = form.querySelector("[data-file-preview]");
     const template = form.querySelector("[data-file-template]");
     const limit = form.querySelector("[data-file-limit]");
+    const typeHint = form.querySelector("[data-file-type]");
     const files = selectedFiles(input);
     if (attach) attach.classList.toggle("has-file", files.length > 0);
     if (limit) limit.hidden = !limitReached;
+    if (typeHint) typeHint.hidden = !typeRejected;
     if (!preview || !template) return;
     preview.replaceChildren();
     files.forEach((file, index) => {
@@ -104,7 +118,7 @@
         remove.addEventListener("click", () => {
           const rest = selectedFiles(input).filter((_, i) => i !== index);
           replaceFiles(input, rest);
-          renderFiles(input, false);
+          renderFiles(input, false, false);
         });
       }
       preview.appendChild(node);
@@ -140,12 +154,17 @@
       input.dataset.bound = "1";
       input.addEventListener("change", () => {
         const maxFiles = Number(input.dataset.maxFiles) || 3;
+        const allowed = allowedTypes(input);
         const files = selectedFiles(input);
-        const tooMany = files.length > maxFiles;
-        if (tooMany) replaceFiles(input, files.slice(0, maxFiles));
-        renderFiles(input, tooMany);
+        const valid = allowed.length
+          ? files.filter((file) => allowed.includes(fileExtension(file)))
+          : files;
+        const typeRejected = valid.length !== files.length;
+        const tooMany = valid.length > maxFiles;
+        if (typeRejected || tooMany) replaceFiles(input, valid.slice(0, maxFiles));
+        renderFiles(input, tooMany, typeRejected);
       });
-      renderFiles(input, false);
+      renderFiles(input, false, false);
     });
   }
 
@@ -238,7 +257,7 @@
     }
     const input = form.querySelector("[data-file-input]");
     if (input) input.value = "";
-    renderFiles(input, false);
+    renderFiles(input, false, false);
   }
 
   document.addEventListener("htmx:afterRequest", (event) => {

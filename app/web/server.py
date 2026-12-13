@@ -7,8 +7,7 @@
 
 from __future__ import annotations
 
-import io
-import re
+import asyncio
 import shutil
 import threading
 from pathlib import Path
@@ -25,10 +24,12 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import MAX_CONTRACT_FILES, build_client
 from app.confirm import ConfirmationGate
+from app.extract import extract_document_text
 from app.intake import check_request
 from app.memory import MemoryError, UserMemory, _validate as validate_profile
 from app.monitoring import EventLogger, PRICING_DATE, SessionMonitor
-from app.pdf import PdfError, extract_pdf_text
+from app.ocr import OcrError
+from app.pdf import PdfError
 from app.web.jobs import Job, JobManager
 from app.web.result_cache import ResultCache
 from app.web.utils import (
@@ -43,16 +44,19 @@ from app.web.utils import (
     error_message,
     format_time,
     intake_message,
+    load_messages,
     load_monitoring,
-    message_from_report,
     message_from_result,
+    messages_from_report,
     model_rows,
     new_dialog_id,
     progress_steps,
+    query_from_report,
     read_dialog_title,
     record_monitoring,
     render_markdown,
     save_dialog_title,
+    save_messages,
     status_label,
 )
 from app.workspace import DOC_REPORT, Workspace
@@ -166,9 +170,9 @@ def create_app(
             return _short(first_user.get("content") or "")
         report = _workspace(dialog_id).read(DOC_REPORT)
         if report:
-            match = re.search(r"^Запрос:\s*(.+)$", report, re.MULTILINE)
-            if match:
-                return _short(match.group(1))
+            query = query_from_report(report)
+            if query:
+                return _short(query)
             return "Отчёт по договору"
         return "Новый диалог"
 
@@ -213,13 +217,19 @@ def create_app(
             cached = list(chats.get(dialog_id, []))
         if cached:
             return cached
-        report = _workspace(dialog_id).read(DOC_REPORT)
-        if report:
-            restored = [message_from_report(report)]
+        restored = load_messages(dialog_id)
+        if not restored:
+            report = _workspace(dialog_id).read(DOC_REPORT)
+            if report:
+                restored = messages_from_report(report)
+        if restored:
             with chat_lock:
-                chats[dialog_id] = restored
-            return restored
-        return []
+                existing = chats.get(dialog_id)
+                if existing:
+                    restored = list(existing)
+                else:
+                    chats[dialog_id] = restored
+        return restored
 
     def last_assistant(messages: list[dict]) -> dict | None:
         return next(
@@ -244,7 +254,16 @@ def create_app(
 
     def add_message(dialog_id: str, message: dict) -> None:
         with chat_lock:
-            chats.setdefault(dialog_id, []).append(message)
+            bucket = chats.setdefault(dialog_id, [])
+            bucket.append(message)
+            # Пишем под тем же замком: иначе параллельное добавление ответа
+            # могло бы перезаписать файл более старым снимком истории.
+            try:
+                save_messages(dialog_id, bucket)
+            except (OSError, TypeError, ValueError):
+                # История в памяти остаётся рабочей; сбой записи не должен
+                # ломать текущий чат.
+                pass
 
     def page_context(dialog_id: str, tab: str = "sources") -> dict:
         messages = messages_for(dialog_id)
@@ -265,6 +284,9 @@ def create_app(
     def make_on_complete(dialog_id: str):
         def on_complete(job: Job) -> None:
             if job.result is not None:
+                for note in job.extraction_notes:
+                    if note and note not in job.result.notes:
+                        job.result.notes.append(note)
                 message = message_from_result(job.result)
                 add_message(dialog_id, message)
                 record_monitoring(dialog_id, message.get("metrics") or {})
@@ -464,13 +486,21 @@ def create_app(
             )
 
         documents: list[tuple[str, str]] = []
+        scan_notes: list[str] = []
         for upload in uploads:
             data = await upload.read()
             try:
-                documents.append(
-                    (upload.filename, extract_pdf_text(io.BytesIO(data)))
+                extracted = await asyncio.to_thread(
+                    extract_document_text, data, upload.filename
                 )
-            except PdfError as exc:
+            except (PdfError, OcrError) as exc:
+                intake_logger.log(
+                    "document_extract_error",
+                    dialog_id=dialog_id,
+                    suffix=Path(upload.filename or "").suffix.lower(),
+                    error=type(exc).__name__,
+                    message=str(exc)[:300],
+                )
                 user_message = {
                     "role": "user",
                     "content": query,
@@ -490,6 +520,18 @@ def create_app(
                         "job": None,
                     },
                 )
+            documents.append((upload.filename, extracted.text))
+            if extracted.ocr_used:
+                intake_logger.log(
+                    "document_ocr",
+                    dialog_id=dialog_id,
+                    ocr_pages=extracted.ocr_pages,
+                    pages_total=extracted.pages_total,
+                    truncated=extracted.truncated,
+                    chars=len(extracted.text),
+                )
+                if extracted.note:
+                    scan_notes.append(extracted.note)
 
         contract_text = combine_contract_text(documents)
         if documents:
@@ -556,6 +598,7 @@ def create_app(
             query,
             effective_contract,
             contract_names=effective_names,
+            extraction_notes=scan_notes,
             on_complete=make_on_complete(dialog_id),
             client=client,
             cache_key=ResultCache.key(
@@ -577,6 +620,7 @@ def create_app(
                 "job": job,
                 "steps": progress_steps(job),
                 "warning_message": warning_message,
+                "scan_notes": scan_notes,
             },
         )
 

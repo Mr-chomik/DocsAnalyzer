@@ -258,6 +258,11 @@ button { cursor: pointer; }
 .banner-warn { border-color: rgba(211, 163, 85, .3); }
 .banner-warn .icon { color: var(--warn); }
 .banner-warn span { color: var(--text-soft); }
+.banner-info { border-color: rgba(94, 160, 220, .3); }
+.banner-info .icon { color: var(--accent-2); }
+.banner-info span { color: var(--text-soft); }
+.banner-info .scan-note { display: block; }
+.banner-info .scan-note + .scan-note { margin-top: 2px; }
 .banner-error, .banner-block { border-color: rgba(223, 115, 115, .3); }
 .banner-error .icon, .banner-block .icon { color: var(--danger); }
 .banner-block { margin: 0 0 10px; }

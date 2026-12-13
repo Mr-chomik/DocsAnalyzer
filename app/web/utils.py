@@ -230,6 +230,7 @@ def new_dialog_id(existing: set[str] | None = None) -> str:
     return candidate
 
 
+MESSAGES_FILE = "messages.json"
 MONITORING_FILE = "monitoring.json"
 MONITORING_MAX_RUNS = 200
 _MONITORING_LOCK = threading.Lock()
@@ -351,6 +352,81 @@ def record_monitoring(dialog_id: str, metrics: dict | None) -> dict:
         except (OSError, TypeError, ValueError):
             pass
     return merge_metrics(runs)
+
+
+def _messages_path(dialog_id: str) -> Path:
+    return WORKSPACE_ROOT / dialog_id / MESSAGES_FILE
+
+
+def load_messages(dialog_id: str) -> list[dict]:
+    """Читает сохранённую историю реплик диалога.
+
+    История лежит в workspace рядом с отчётом и мониторингом: перезапуск
+    процесса не должен оставлять в чате только ответ агента без запроса.
+    """
+    path = _messages_path(dialog_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("messages") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return []
+    return [
+        item
+        for item in items
+        if isinstance(item, dict) and item.get("role") in {"user", "assistant"}
+    ]
+
+
+def save_messages(dialog_id: str, messages) -> None:
+    """Атомарно сохраняет историю реплик диалога в workspace."""
+    path = _messages_path(dialog_id)
+    payload = {
+        "messages": [
+            dict(item) for item in (messages or []) if isinstance(item, dict)
+        ]
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(
+        json.dumps(payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    temp.replace(path)
+
+
+_QUERY_RE = re.compile(r"^Запрос:\s*(.+)$", re.MULTILINE)
+
+
+def query_from_report(report: str | None) -> str:
+    """Достаёт запрос пользователя из сохранённого report.md."""
+    match = _QUERY_RE.search(report or "")
+    if not match:
+        return ""
+    query = match.group(1).strip()
+    return "" if query == "без запроса" else query
+
+
+def messages_from_report(report: str | None) -> list[dict]:
+    """Восстанавливает реплику пользователя и ответ из старого report.md.
+
+    Нужен для диалогов, созданных до появления messages.json: иначе после
+    перезапуска в чате оставался только ответ агента.
+    """
+    messages: list[dict] = []
+    query = query_from_report(report)
+    if query:
+        messages.append(
+            {
+                "role": "user",
+                "content": query,
+                "created_at": "",
+                "attachments": [],
+            }
+        )
+    messages.append(message_from_report(report or ""))
+    return messages
 
 
 def parse_sources(report: str | None) -> list[dict]:
