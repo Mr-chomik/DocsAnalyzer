@@ -11,11 +11,10 @@ import json
 import re
 
 from app.agents.report_utils import requirements_check_markdown
-from app.config import STRONG_MODEL
+from app.config import MAX_CONTRACT_CHARS, STRONG_MODEL
 from app.monitoring import BudgetExceededError, call_tool, create_completion
 from app.parser import checked_message, read_field
 
-MAX_CONTRACT_CHARS = 24_000
 MAX_OUTPUT_TOKENS = 2_000
 
 # ИНН организации (10 цифр) или ИП (12 цифр) рядом с подписью «ИНН».

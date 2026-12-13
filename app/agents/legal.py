@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 
 from app.agents.report_utils import requirements_check_markdown
-from app.config import STRONG_MODEL
+from app.config import MAX_CONTRACT_CHARS, STRONG_MODEL
 from app.monitoring import BudgetExceededError, call_tool, create_completion
 from app.parser import checked_message, read_field
 from app.rag import (
@@ -25,7 +25,6 @@ from app.rag import (
 )
 from app.workspace import PROJECT_ROOT
 
-MAX_CONTRACT_CHARS = 24_000
 MAX_NORMS_CHARS = 18_000
 MAX_OUTPUT_TOKENS = 2_000
 
@@ -330,6 +329,7 @@ def analyze(
     norms: list[NormChunk] | None = None,
     embedder=None,
     screener=None,
+    context_screener=None,
     budget=None,
     instruction: str | None = None,
     monitor=None,
@@ -337,8 +337,12 @@ def analyze(
     """Возвращает markdown-отчёт по договору со ссылками на нормы.
 
     instruction — задача, которую оркестратор назначил этому агенту в плане.
-    screener(source, text) -> verdict — необязательная проверка RAG-фрагментов:
-    всё, что получило вердикт, отличный от safe, в отчёт не попадает.
+    screener(source, text) -> verdict — необязательная быстрая проверка каждого
+    RAG-фрагмента: всё, что получило вердикт, отличный от safe, в отчёт не
+    попадает.
+    context_screener(text) -> verdict — необязательная LLM-проверка всего
+    собранного RAG-контекста (один вызов на запрос). Если контекст признан
+    подозрительным, он целиком не передаётся модели.
     budget — общий бюджет сессии; поиск по нормам расходует один шаг.
     """
     requirements = requirements or []
@@ -373,6 +377,17 @@ def analyze(
                 dropped += 1
         found = kept
 
+    context_rejected = False
+    if context_screener is not None and found:
+        context_text = "\n\n".join(
+            f"[{format_citation(chunk)}]\n{chunk.text}" for chunk in found
+        )
+        verdict = context_screener(context_text)
+        if verdict.get("verdict") != "safe":
+            context_rejected = True
+            dropped += len(found)
+            found = []
+
     missing = missing_contract_types(contract_text, all_norms)
     if not found:
         reason = (
@@ -389,6 +404,8 @@ def analyze(
             reason += (
                 f" {dropped} найденных фрагментов отклонены safety-агентом."
             )
+        if context_rejected:
+            reason += " Собранный контекст источников отклонён safety-агентом."
         return _no_data_report(requirements, reason)
 
     if client is None:

@@ -1,0 +1,30 @@
+{% from "partials/_icons.html" import icon %}
+{% set base = action_base|default("/memory/actions") %}
+<div class="modal-backdrop" data-action-id="{{ action.id }}">
+  <div class="modal modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-head">
+      <span class="modal-icon">{% if danger %}{{ icon("alert", 20) }}{% else %}{{ icon("shield", 20) }}{% endif %}</span>
+      <div>
+        <p class="eyebrow">Подтверждение</p>
+        <h2 id="confirm-title">{{ title }}</h2>
+      </div>
+      <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">
+        {{ icon("x", 16) }}
+      </button>
+    </div>
+    <p class="modal-text">{{ description }}</p>
+    <pre class="confirm-summary">{{ summary }}</pre>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" type="button"
+              hx-post="{{ base }}/{{ action.id }}/reject"
+              hx-target="#modal-root" hx-swap="innerHTML">
+        Отклонить
+      </button>
+      <button class="btn {% if danger %}btn-danger{% else %}btn-primary{% endif %}" type="button"
+              hx-post="{{ base }}/{{ action.id }}/approve"
+              hx-target="#modal-root" hx-swap="innerHTML">
+        {{ icon("check", 16) }} {{ confirm_label|default("Подтвердить") }}
+      </button>
+    </div>
+  </div>
+</div>

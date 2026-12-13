@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "partials/_icons.html" import icon %}
+
+{% block title %}{{ title }} · DocsAnalyzer{% endblock %}
+
+{% block body %}
+<div class="shell">
+  {% include "partials/_sidebar.html" %}
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <button class="btn btn-ghost btn-icon panel-toggle" type="button"
+                data-action="toggle-sidebar" title="Свернуть диалоги">
+          {{ icon("menu", 18) }}
+        </button>
+        <h1>{{ title }}</h1>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-icon panel-toggle" type="button"
+                data-action="toggle-context" title="Свернуть панель контекста">
+          {{ icon("panel-right", 18) }}
+        </button>
+      </div>
+    </header>
+
+    {% if client_error %}
+    <div class="banner banner-warn">
+      {{ icon("alert", 18) }}
+      <div>
+        <strong>LLM-клиент не настроен.</strong>
+        <span>{{ client_error }}. Будут доступны только поиск по нормам и проверка контрагента.</span>
+      </div>
+    </div>
+    {% endif %}
+
+    <section id="chat-stream" class="chat-stream">
+      {% if not messages %}
+        {% include "partials/_empty_chat.html" %}
+      {% endif %}
+      {% for m in messages %}
+        {% with m=m %}{% include "partials/_message.html" %}{% endwith %}
+      {% endfor %}
+      {% if job %}
+        {% include "partials/_job_status.html" %}
+      {% endif %}
+    </section>
+
+    {% include "partials/_composer.html" %}
+  </main>
+
+  <aside class="context" id="context">
+    {% include "partials/_context.html" %}
+  </aside>
+
+  <div class="drawer-backdrop" data-action="close-panels"></div>
+</div>
+{% endblock %}

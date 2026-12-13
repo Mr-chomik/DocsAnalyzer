@@ -22,12 +22,12 @@ class _Completions:
 
 def test_fallback_retries_unavailable_model():
     inner = _Completions(failures=1)
-    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt/latest")
+    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt-5.1/latest")
     result = completions.create(model="gpt://f/strong/latest", messages=[])
     assert result == "ok"
     assert inner.models == [
         "gpt://f/strong/latest",
-        "gpt://f/yandexgpt/latest",
+        "gpt://f/yandexgpt-5.1/latest",
     ]
     assert completions.fallback_used is True
 
@@ -35,7 +35,7 @@ def test_fallback_retries_unavailable_model():
 def test_fallback_does_not_retry_other_errors():
     inner = _Completions()
     inner.create = lambda **kwargs: (_ for _ in ()).throw(_StatusError(500))
-    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt/latest")
+    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt-5.1/latest")
     try:
         completions.create(model="gpt://f/strong/latest", messages=[])
     except _StatusError as exc:
@@ -47,7 +47,7 @@ def test_fallback_does_not_retry_other_errors():
 
 def test_fallback_stops_when_fallback_model_also_fails():
     inner = _Completions(failures=2)
-    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt/latest")
+    completions = ModelFallbackCompletions(inner, fallback_model="gpt://f/yandexgpt-5.1/latest")
     try:
         completions.create(model="gpt://f/strong/latest", messages=[])
     except _StatusError as exc:
@@ -56,5 +56,5 @@ def test_fallback_stops_when_fallback_model_also_fails():
         raise AssertionError("повторная ошибка должна пробрасываться")
     assert inner.models == [
         "gpt://f/strong/latest",
-        "gpt://f/yandexgpt/latest",
+        "gpt://f/yandexgpt-5.1/latest",
     ]

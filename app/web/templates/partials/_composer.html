@@ -1,0 +1,46 @@
+{% from "partials/_icons.html" import icon %}
+<form class="composer"
+      hx-post="/dialogs/{{ dialog_id }}/analyze"
+      hx-target="#chat-stream"
+      hx-swap="beforeend"
+      hx-encoding="multipart/form-data"
+      hx-disabled-elt="find button[type='submit']">
+  <label class="attach" title="Прикрепить PDF или скан (до {{ max_attachments|default(3) }})">
+    <input type="file" name="contract"
+           accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,application/pdf,image/jpeg,image/png,image/tiff"
+           multiple
+           data-file-input data-max-files="{{ max_attachments|default(3) }}"
+           data-file-types="pdf,jpg,jpeg,png,tif,tiff">
+    {{ icon("paperclip", 18) }}
+    <span class="sr-only">Прикрепить PDF или скан</span>
+  </label>
+  <div class="composer-field">
+    <textarea name="query" rows="1" required data-autogrow
+              placeholder="Спросите о договоре или загрузите PDF/скан…"></textarea>
+    <div class="attachment-preview" data-file-preview hidden></div>
+    <template data-file-template>
+      <div class="attachment-item">
+        {{ icon("file", 13) }}
+        <span class="attachment-name" data-file-item-name></span>
+        <button class="attachment-remove" type="button" data-file-remove
+                title="Убрать файл" aria-label="Убрать файл">
+          {{ icon("x", 13) }}
+        </button>
+      </div>
+    </template>
+    <p class="attachment-limit" data-file-limit hidden role="alert">
+      Можно прикрепить не более {{ max_attachments|default(3) }} PDF или сканов: лишние файлы не добавлены.
+    </p>
+    <p class="attachment-limit" data-file-type hidden role="alert">
+      Поддерживаются PDF, JPG, PNG и TIFF: файлы другого формата не добавлены.
+    </p>
+  </div>
+  <button class="btn btn-primary composer-send" type="submit" title="Отправить">
+    <span class="spinner htmx-indicator"></span>
+    {{ icon("send", 18) }}
+    <span class="sr-only">Запустить анализ</span>
+  </button>
+</form>
+<p class="composer-hint">
+  {{ icon("shield", 12) }} Запрос и документ проверяются safety-агентом · PDF со слоем текста или сканы JPG/PNG/TIFF · до {{ max_attachments|default(3) }} файлов
+</p>

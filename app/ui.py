@@ -17,10 +17,11 @@ if __package__ in (None, ""):
 import streamlit as st
 
 from app.config import build_client
+from app.extract import OcrError, extract_document_text
 from app.main import run_pipeline
 from app.memory import UserMemory
 from app.monitoring import EVENTS_PATH, EventLogger, SessionMonitor
-from app.pdf import PdfError, extract_pdf_text
+from app.pdf import PdfError
 from app.workspace import WORKSPACE_ROOT
 
 SOURCE_RE = re.compile(r"Источник:\s*(.+)")
@@ -128,7 +129,10 @@ def main() -> None:
             st.caption("Требования к договорам пока не заданы")
         st.caption("Редактирование и подтверждение записи — задача 13.")
 
-    uploaded = st.file_uploader("Договор (PDF, текстовый слой)", type=["pdf"])
+    uploaded = st.file_uploader(
+        "Договор (PDF или скан: JPG, PNG, TIFF)",
+        type=["pdf", "jpg", "jpeg", "png", "tif", "tiff"],
+    )
     query = st.text_area(
         "Запрос",
         value="Проверь договор и найди юридические и финансовые риски",
@@ -139,8 +143,10 @@ def main() -> None:
         contract_text = ""
         if uploaded is not None:
             try:
-                contract_text = extract_pdf_text(uploaded)
-            except PdfError as exc:
+                contract_text = extract_document_text(
+                    uploaded.getvalue(), uploaded.name
+                ).text
+            except (PdfError, OcrError) as exc:
                 st.error(str(exc))
                 st.stop()
 

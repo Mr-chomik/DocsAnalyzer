@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -668,11 +670,32 @@ def build_norm_context(
     Без embedder строится быстрый лексический индекс. Чтобы не пересобирать его
     на каждый запрос, передайте заранее созданный build_word_overlap_index(chunks).
     max_per_article не даёт длинной статье занять всю выдачу несколькими чанками.
+
+    Результат детерминирован для одного текста и корпуса, поэтому повторные
+    уточняющие вопросы в диалоге не запускают поиск заново: срабатывает
+    ограниченный LRU-кэш RAG-выдачи.
     """
+    cache_key = _context_cache_key(
+        contract_text,
+        chunks,
+        embedder,
+        top_k,
+        min_score,
+        max_per_doc,
+        max_per_article,
+        max_queries,
+    )
+    if cache_key is not None:
+        with _RAG_CONTEXT_LOCK:
+            cached = _RAG_CONTEXT_CACHE.get(cache_key)
+            if cached is not None:
+                _RAG_CONTEXT_CACHE.move_to_end(cache_key)
+                return list(cached)
+
     if embedder is None or isinstance(embedder, WordOverlapEmbedder):
         embedder = WordOverlapIndex(chunks)
     queries = build_queries(contract_text, max_queries=max_queries)
-    return search_norms_many(
+    found = search_norms_many(
         queries,
         chunks,
         embedder,
@@ -681,3 +704,65 @@ def build_norm_context(
         max_per_doc=max_per_doc,
         max_per_article=max_per_article,
     )
+    if cache_key is not None:
+        with _RAG_CONTEXT_LOCK:
+            _RAG_CONTEXT_CACHE[cache_key] = tuple(found)
+            _RAG_CONTEXT_CACHE.move_to_end(cache_key)
+            while len(_RAG_CONTEXT_CACHE) > _RAG_CONTEXT_CACHE_MAX:
+                _RAG_CONTEXT_CACHE.popitem(last=False)
+    return found
+
+
+_RAG_CONTEXT_CACHE_MAX = 32
+_RAG_CONTEXT_CACHE: OrderedDict[tuple, tuple[NormChunk, ...]] = OrderedDict()
+_RAG_CONTEXT_LOCK = threading.Lock()
+
+
+def _context_cache_key(
+    contract_text: str,
+    chunks: list[NormChunk],
+    embedder: Embedder | WordOverlapIndex | None,
+    top_k: int,
+    min_score: float,
+    max_per_doc: int | None,
+    max_per_article: int | None,
+    max_queries: int,
+) -> tuple | None:
+    """Ключ кэша только для штатного лексического поиска по этому корпусу."""
+    if embedder is not None and not isinstance(
+        embedder, (WordOverlapEmbedder, WordOverlapIndex)
+    ):
+        return None
+    if isinstance(embedder, WordOverlapIndex) and (
+        embedder.chunks is not chunks and embedder.chunks != chunks
+    ):
+        return None
+    corpus_hasher = hashlib.sha256()
+    for chunk in chunks:
+        corpus_hasher.update(chunk.doc_id.encode("utf-8"))
+        corpus_hasher.update(b"\x00")
+        corpus_hasher.update(chunk.section.encode("utf-8"))
+        corpus_hasher.update(b"\x00")
+        corpus_hasher.update(str(chunk.page).encode("utf-8"))
+        corpus_hasher.update(b"\x00")
+        corpus_hasher.update(chunk.text.encode("utf-8"))
+        corpus_hasher.update(b"\x1f")
+    corpus_hash = corpus_hasher.hexdigest()
+    query_hash = hashlib.sha256(
+        (contract_text or "").encode("utf-8")
+    ).hexdigest()
+    return (
+        query_hash,
+        corpus_hash,
+        top_k,
+        min_score,
+        max_per_doc,
+        max_per_article,
+        max_queries,
+    )
+
+
+def clear_context_cache() -> None:
+    """Очищает кэш RAG-выдачи (например, между тестами)."""
+    with _RAG_CONTEXT_LOCK:
+        _RAG_CONTEXT_CACHE.clear()

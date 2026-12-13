@@ -1,0 +1,28 @@
+{% from "partials/_icons.html" import icon %}
+<div class="modal-backdrop" data-modal="settings">
+  <div class="modal modal-settings" role="dialog" aria-modal="true"
+       aria-labelledby="settings-title">
+    <div class="modal-head">
+      <span class="modal-icon">{{ icon("settings", 20) }}</span>
+      <div>
+        <p class="eyebrow">Настройки</p>
+        <h2 id="settings-title">Память и требования</h2>
+      </div>
+      <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">
+        {{ icon("x", 16) }}
+      </button>
+    </div>
+    <p class="modal-text">
+      Профиль и требования к договорам сохраняются между диалогами.
+      Любое изменение применяется только после подтверждения.
+    </p>
+    <div id="settings-body">
+      {% include "partials/_memory_form.html" %}
+    </div>
+  </div>
+</div>
+{% if toast %}
+<div id="toast-root" hx-swap-oob="beforeend">
+  <div class="toast toast-{{ toast_kind }}">{{ toast }}</div>
+</div>
+{% endif %}

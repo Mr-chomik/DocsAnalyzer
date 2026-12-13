@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from app import mcp_client
 from app.agents import financial, legal, orchestrator, safety
 from app.budget import SessionBudget, with_budget
+from app.config import MAX_CONTRACT_CHARS
 from app.memory import UserMemory
 from app.monitoring import (
     BudgetExceededError,
@@ -57,6 +58,17 @@ def _task_instruction(plan: dict | None, agent: str) -> str | None:
     return None
 
 
+def _contract_limit_note(contract_text: str) -> str | None:
+    """Предупреждение, если договор длиннее лимита и агенты увидят не весь текст."""
+    if len(contract_text) <= MAX_CONTRACT_CHARS:
+        return None
+    limit = f"{MAX_CONTRACT_CHARS:,}".replace(",", " ")
+    return (
+        f"Договор длиннее {limit} символов: агенты анализируют только первые "
+        f"{limit}; условия в конце документа не проверялись."
+    )
+
+
 def _run_agents(
     contract_text: str,
     requirements: list[str],
@@ -66,6 +78,7 @@ def _run_agents(
     norms=None,
     embedder=None,
     rag_screener=None,
+    rag_context_screener=None,
     counterparty_lookup=None,
     tool_screener=None,
     on_tool_verdict=None,
@@ -77,7 +90,8 @@ def _run_agents(
     errors: dict[str, str] = {}
     agents = orchestrator.planned_agents(plan)
     submitted: dict[str, float] = {}
-    with ThreadPoolExecutor(max_workers=max(1, len(agents))) as pool:
+    pool = ThreadPoolExecutor(max_workers=max(1, len(agents)))
+    try:
         futures = {}
         for name in agents:
             instruction = _task_instruction(plan, name)
@@ -98,6 +112,7 @@ def _run_agents(
                     norms=norms,
                     embedder=embedder,
                     screener=rag_screener,
+                    context_screener=rag_context_screener,
                     budget=budget,
                     instruction=instruction,
                     monitor=monitor,
@@ -116,9 +131,13 @@ def _run_agents(
                     instruction=instruction,
                     monitor=monitor,
                 )
+        # Один общий дедлайн на весь запуск: n агентов не могут растянуть
+        # ожидание до n * timeout_seconds.
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
         for name, future in futures.items():
+            remaining = max(0.0, deadline - time.monotonic())
             try:
-                results[name] = future.result(timeout=timeout_seconds)
+                results[name] = future.result(timeout=remaining)
                 if monitor is not None:
                     monitor.event(
                         "agent_finished",
@@ -130,6 +149,7 @@ def _run_agents(
                         result_chars=len(results[name]),
                     )
             except FuturesTimeout:
+                future.cancel()
                 errors[name] = "Агент не ответил за отведённое время."
                 if monitor is not None:
                     monitor.event(
@@ -165,6 +185,12 @@ def _run_agents(
                         ),
                         error=errors[name],
                     )
+    finally:
+        # Зависший агент не должен держать поток запроса дольше лимита:
+        # не ждём завершения рабочих потоков, а только отменяем ещё не
+        # запущенные задачи. Уже выполняющийся HTTP-вызов доживает в фоне,
+        # но его результат игнорируется.
+        pool.shutdown(wait=False, cancel_futures=True)
     return results, errors
 
 
@@ -281,6 +307,13 @@ def run_pipeline(
             tool_name, payload, client=client, monitor=monitor
         )
 
+    def rag_context_screener(text: str) -> dict:
+        # Один LLM-скрининг уже собранного RAG-контекста на запрос.
+        # Поштучная проверка найденных фрагментов остаётся дешёвым regex-слоем.
+        return safety.screen(
+            "rag_context", text, client=client, monitor=monitor
+        )
+
     results, errors = _run_agents(
         contract_text,
         requirements,
@@ -289,6 +322,7 @@ def run_pipeline(
         norms=norms,
         embedder=embedder,
         rag_screener=safety.screen_fast,
+        rag_context_screener=rag_context_screener,
         counterparty_lookup=counterparty_lookup,
         tool_screener=tool_screener,
         on_tool_verdict=tool_verdicts.append,
@@ -371,6 +405,9 @@ def run_pipeline(
     )
 
     notes: list[str] = []
+    limit_note = _contract_limit_note(contract_text)
+    if limit_note:
+        notes.append(limit_note)
     if any(verdict["verdict"] != "safe" for verdict in verdicts):
         notes.append("Часть входных данных помечена safety-агентом как подозрительная.")
     if any(verdict.get("degraded") for verdict in verdicts):

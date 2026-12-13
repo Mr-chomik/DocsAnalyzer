@@ -1,0 +1,27 @@
+{% from "partials/_icons.html" import icon %}
+{% with m=user_message %}{% include "partials/_message.html" %}{% endwith %}
+{% if error_message %}
+  {% with m=error_message %}{% include "partials/_message.html" %}{% endwith %}
+{% elif intake_message %}
+  {% with m=intake_message %}{% include "partials/_message.html" %}{% endwith %}
+{% elif job %}
+  {% if scan_notes %}
+  <div class="banner banner-info">
+    {{ icon("sparkles", 18) }}
+    <div>
+      <strong>Скан распознан.</strong>
+      {% for note in scan_notes %}<span class="scan-note">{{ note }}</span>{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  {% if warning_message %}
+  <div class="banner banner-warn">
+    {{ icon("alert", 18) }}
+    <div>
+      <strong>Договор длиннее лимита.</strong>
+      <span>{{ warning_message }}</span>
+    </div>
+  </div>
+  {% endif %}
+  {% include "partials/_job_status.html" %}
+{% endif %}

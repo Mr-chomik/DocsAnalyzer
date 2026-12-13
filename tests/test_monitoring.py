@@ -10,8 +10,10 @@ from app.monitoring import (
     BudgetExceededError,
     EventLogger,
     MonitoringCompletions,
+    PRICING,
     SessionMonitor,
     estimate_cost,
+    model_label,
     model_name,
 )
 from app.parser import as_client
@@ -39,21 +41,57 @@ def _usage(prompt, completion, cached=0):
 
 
 def test_model_name_strips_uri():
-    assert model_name("gpt://folder/qwen3.6-35b-a3b/latest") == "qwen3.6-35b-a3b"
-    assert model_name("qwen3-235b-a22b-fp8") == "qwen3-235b-a22b-fp8"
+    assert model_name("gpt://folder/aliceai-llm-flash/latest") == "aliceai-llm-flash"
+    assert model_name("gpt://folder/yandexgpt-5.1/latest") == "yandexgpt-5.1"
+    assert model_name("yandexgpt-5.1") == "yandexgpt-5.1"
 
 
 def test_estimate_cost_uses_pricing():
-    assert estimate_cost(_usage(1000, 1000), "qwen3.6-35b-a3b") == pytest.approx(0.5)
+    assert estimate_cost(_usage(1000, 1000), "aliceai-llm-flash") == pytest.approx(
+        0.3
+    )
 
 
 def test_estimate_cost_considers_cached_tokens():
-    cost = estimate_cost(_usage(1000, 0, cached=500), "qwen3.6-35b-a3b")
-    assert cost == pytest.approx(0.125)
+    cost = estimate_cost(_usage(1000, 0, cached=500), "aliceai-llm-flash")
+    assert cost == pytest.approx(0.0625)
 
 
 def test_estimate_cost_returns_none_for_unknown_model():
     assert estimate_cost(_usage(1000, 1000), "unknown-model") is None
+
+
+def test_pricing_matches_ai_studio_tariffs():
+    assert PRICING["aliceai-llm-flash"] == {
+        "input": 0.1,
+        "cached": 0.025,
+        "output": 0.2,
+    }
+    assert PRICING["yandexgpt-5.1"] == {
+        "input": 0.8,
+        "cached": 0.8,
+        "output": 0.8,
+    }
+
+
+def test_pricing_covers_default_models():
+    from app.config import (
+        FALLBACK_MODEL,
+        FAST_MODEL,
+        GUARD_MODEL,
+        STRONG_MODEL,
+    )
+
+    for model in (FAST_MODEL, STRONG_MODEL, GUARD_MODEL, FALLBACK_MODEL):
+        assert model_name(model) in PRICING
+
+
+def test_model_label_is_human_readable():
+    assert model_label("gpt://folder/aliceai-llm-flash/latest") == (
+        "Alice AI LLM Flash"
+    )
+    assert model_label("gpt://folder/yandexgpt-5.1/latest") == "YandexGPT Pro 5.1"
+    assert model_label("custom-model") == "custom-model"
 
 
 def test_zero_budget_blocks_new_calls():
@@ -64,7 +102,7 @@ def test_zero_budget_blocks_new_calls():
 
 def test_unknown_usage_blocks_new_calls():
     monitor = SessionMonitor()
-    monitor.record("qwen3.6-35b-a3b", None, latency_seconds=0.1)
+    monitor.record("yandexgpt-5.1", None, latency_seconds=0.1)
     assert monitor.unknown_usage_calls == 1
     with pytest.raises(BudgetExceededError):
         monitor.check_budget()
@@ -81,8 +119,8 @@ def test_monitoring_completions_records_cost():
 
     monitor = SessionMonitor()
     wrapped = MonitoringCompletions(FakeCompletions(), monitor)
-    wrapped.create(model="gpt://folder/qwen3.6-35b-a3b/latest", messages=[])
-    assert monitor.total_cost_rub == pytest.approx(0.5)
+    wrapped.create(model="gpt://folder/aliceai-llm-flash/latest", messages=[])
+    assert monitor.total_cost_rub == pytest.approx(0.3)
     assert len(monitor.log) == 1
 
 
@@ -95,7 +133,7 @@ def test_event_logger_writes_jsonl_and_sanitizes(tmp_path):
         contract_text="секретный текст договора",
         inn="7700000001",
         long_value="x" * 600,
-        model="qwen3.6-35b-a3b",
+        model="aliceai-llm-flash",
     )
     text = path.read_text(encoding="utf-8")
     assert "super-secret" not in text
@@ -111,7 +149,7 @@ def test_event_logger_writes_jsonl_and_sanitizes(tmp_path):
     assert record["contract_text"]["sha256"]
     assert record["inn"] == "******0001"
     assert record["long_value"]["chars"] == 600
-    assert record["model"] == "qwen3.6-35b-a3b"
+    assert record["model"] == "aliceai-llm-flash"
     assert logger.written == 1
     assert logger.failed == 0
 
@@ -128,7 +166,7 @@ def test_session_monitor_writes_model_call_and_summary(tmp_path):
     path = tmp_path / "events.jsonl"
     monitor = SessionMonitor(logger=EventLogger(path), session_id="dialog-1")
     monitor.record(
-        "gpt://folder/qwen3.6-35b-a3b/latest",
+        "gpt://folder/yandexgpt-5.1/latest",
         _usage(1000, 1000),
         0.25,
         stage="legal",
@@ -147,11 +185,11 @@ def test_session_monitor_writes_model_call_and_summary(tmp_path):
     assert summary["session"] == "dialog-1"
     assert summary["calls"] == 2
     assert summary["total_tokens"] == 2000
-    assert summary["cost_rub"] == pytest.approx(0.5)
+    assert summary["cost_rub"] == pytest.approx(1.6)
     assert summary["errors"] == 1
     assert summary["unknown_usage_calls"] == 0
-    assert summary["by_model"]["qwen3.6-35b-a3b"]["cost_rub"] == pytest.approx(
-        0.5
+    assert summary["by_model"]["yandexgpt-5.1"]["cost_rub"] == pytest.approx(
+        1.6
     )
     assert summary["by_model"]["unknown-model"]["errors"] == 1
 
@@ -196,7 +234,7 @@ def test_session_monitor_completion_records_success_and_error(tmp_path):
         "planner",
         client,
         agent="orchestrator",
-        model="qwen3.6-35b-a3b",
+        model="aliceai-llm-flash",
         messages=[],
     )
     with pytest.raises(RuntimeError):
@@ -204,7 +242,7 @@ def test_session_monitor_completion_records_success_and_error(tmp_path):
             "summary",
             client,
             agent="orchestrator",
-            model="qwen3.6-35b-a3b",
+            model="aliceai-llm-flash",
             messages=[],
         )
 

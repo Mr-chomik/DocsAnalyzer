@@ -1,0 +1,95 @@
+{% from "partials/_icons.html" import icon %}
+{% if m.role == "user" %}
+<article class="msg msg-user">
+  <div class="msg-body">
+    <div class="bubble">{{ m.content }}</div>
+    <div class="msg-meta">
+      {% set files = m.attachments or ([m.attachment] if m.attachment else []) %}
+      {% for file in files %}
+      <span class="chip chip-file" title="{{ file }}">
+        {{ icon("file", 13) }}<span class="chip-name">{{ file }}</span>
+      </span>
+      {% endfor %}
+      {% if m.created_at %}<time>{{ m.created_at|humantime }}</time>{% endif %}
+    </div>
+  </div>
+</article>
+{% else %}
+<article class="msg msg-assistant">
+  <div class="msg-body">
+    {% if m.status == "blocked" %}
+    <div class="banner banner-block">
+      {{ icon("shield", 18) }}
+      <div>
+        <strong>Анализ остановлен safety-агентом.</strong>
+        <span>Подозрительный ввод не передан агентам.</span>
+      </div>
+    </div>
+    {% elif m.status == "error" %}
+    <div class="banner banner-error">
+      {{ icon("alert", 18) }}
+      <div>
+        <strong>Не удалось завершить анализ.</strong>
+        <span>{{ (m.notes or ["Неизвестная ошибка"])[0] }}</span>
+      </div>
+    </div>
+    {% elif m.status == "declined" %}
+    <div class="bubble bubble-assistant reply-note">
+      {% if m.title %}<p class="reply-title">{{ m.title }}</p>{% endif %}
+      <p>{{ m.content }}</p>
+    </div>
+    {% else %}
+      {% if m.content %}
+      <div class="bubble bubble-assistant markdown">{{ m.content|markdown }}</div>
+      {% endif %}
+    {% endif %}
+
+    {% if m.notes and m.status not in ("error", "blocked") %}
+    <ul class="notes-list">
+      {% for note in m.notes %}
+      <li>{{ icon("alert", 13) }} {{ note }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if m.safety %}
+    {% set unsafe = m.safety|selectattr("verdict", "ne", "safe")|list %}
+    {% if unsafe %}
+    <details class="safety-block">
+      <summary>
+        {{ icon("shield", 14) }}
+        Safety:
+        {{ unsafe|length }} замечаний
+      </summary>
+      <ul>
+        {% for verdict in m.safety %}
+        <li>
+          <strong>{{ verdict.source }}</strong>
+          {% if verdict.agent %} · {{ verdict.agent }}{% endif %}
+          {% if verdict.tool %} · {{ verdict.tool }}{% endif %}
+          — <span class="verdict verdict-{{ verdict.verdict }}">{{ verdict.verdict }}</span>
+          {% if verdict.reason %}<span class="muted">{{ verdict.reason }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+    {% endif %}
+
+    <div class="msg-meta">
+      {% if m.status in ("blocked", "error") %}
+      <span class="status-pill status-{{ m.status }}">{{ m.status|status_label }}</span>
+      {% endif %}
+      {% if m.sources %}
+      <button class="chip chip-link" type="button"
+              data-action="open-context"
+              hx-get="/dialogs/{{ dialog_id }}/panel?tab=sources"
+              hx-target="#context" hx-swap="innerHTML">
+        {{ icon("bookmark", 13) }} {{ m.sources|length }} источников
+      </button>
+      {% endif %}
+      {% if m.created_at %}<time>{{ m.created_at|humantime }}</time>{% endif %}
+    </div>
+  </div>
+</article>
+{% endif %}

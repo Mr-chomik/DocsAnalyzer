@@ -1,0 +1,19 @@
+{% from "partials/_icons.html" import icon %}
+<div class="empty-chat">
+  <h2>Чем помочь с договором?</h2>
+  <p>Загрузите до трёх PDF или сканов (JPG, PNG, TIFF) или задайте вопрос. Агенты проверят документы и покажут источники.</p>
+  <div class="empty-examples">
+    <button class="example" type="button"
+            data-example="Проверь юридические риски в договоре и укажи источники норм">
+      {{ icon("scale", 15) }} Юридические риски
+    </button>
+    <button class="example" type="button"
+            data-example="Оцени финансовые риски, штрафы и порядок оплаты">
+      {{ icon("wallet", 15) }} Финансовые условия
+    </button>
+    <button class="example" type="button"
+            data-example="Проверь контрагента по ИНН и оцени финансовые условия договора">
+      {{ icon("shield", 15) }} Контрагент по ИНН
+    </button>
+  </div>
+</div>

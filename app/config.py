@@ -15,19 +15,31 @@ def _model_uri(name: str) -> str:
 
 
 # Имена моделей можно переопределить в .env, не меняя код: в разных каталогах
-# Yandex Cloud доступен разный набор моделей. Значения по умолчанию выбраны из
-# фактически доступных в учебном каталоге.
-FAST_MODEL_NAME = os.getenv("YANDEX_FAST_MODEL", "").strip() or "qwen3.6-35b-a3b"
+# Yandex Cloud доступен разный набор моделей. Значения по умолчанию подобраны
+# под задачу каждого агента и сверены с прайсом Yandex AI Studio (тарифы и
+# обоснование — app/monitoring.py и SDD §9, §17):
+# - Orchestrator (план и резюме): Alice AI LLM Flash — самая дешёвая модель,
+#   которая стабильно возвращает валидный JSON-план и короткое резюме;
+# - Safety-классификатор: та же дешёвая flash-модель. В production-пути
+#   (regex-слой + LLM) на attacks/cases.jsonl она даёт 6/6 перехватов и 0
+#   ложных срабатываний на 8 обычных запросах; YandexGPT Pro 5.1 пропускает
+#   отравленный RAG-фрагмент. Стоимость классификации ниже в 8 раз.
+# - Legal и Financial: YandexGPT Pro 5.1 — отвечает коротко и со ссылками на
+#   нормы; reasoning-модели упираются в лимит вывода отчёта 2000 токенов и
+#   возвращают обрезанный ответ.
+FAST_MODEL_NAME = (
+    os.getenv("YANDEX_FAST_MODEL", "").strip() or "aliceai-llm-flash"
+)
 STRONG_MODEL_NAME = (
-    os.getenv("YANDEX_STRONG_MODEL", "").strip() or "yandexgpt-5-pro"
+    os.getenv("YANDEX_STRONG_MODEL", "").strip() or "yandexgpt-5.1"
 )
-# Отдельная модель для safety-классификатора: быстрая и без длинных
-# рассуждений, чтобы JSON-вердикт не обрезался по лимиту токенов.
 GUARD_MODEL_NAME = (
-    os.getenv("YANDEX_GUARD_MODEL", "").strip() or "yandexgpt-5.1"
+    os.getenv("YANDEX_GUARD_MODEL", "").strip() or "aliceai-llm-flash"
 )
+# Резервная модель должна быть из прайса, чтобы расход оставался известным:
+# при 403/404 на fast-модель план и резюме продолжат работать на strong.
 FALLBACK_MODEL_NAME = (
-    os.getenv("YANDEX_FALLBACK_MODEL", "").strip() or "yandexgpt"
+    os.getenv("YANDEX_FALLBACK_MODEL", "").strip() or "yandexgpt-5.1"
 )
 
 # Роутер выбирает модель по типу задачи (SDD §9).
@@ -69,6 +81,22 @@ def _env_positive_float(name: str, default: float) -> float:
 # и число шагов инструментов (RAG, MCP), а не только отдельный запрос.
 MAX_SESSION_TOKENS = _env_positive_int("MAX_SESSION_TOKENS", 60_000)
 SESSION_BUDGET_RUB = _env_positive_float("SESSION_BUDGET_RUB", 100.0)
+
+# Лимит текста договора для одного агента: хвост длинного документа не
+# передаётся модели, чтобы уложиться в контекст и бюджет. Веб-интерфейс
+# предупреждает пользователя, когда загруженный договор длиннее лимита.
+MAX_CONTRACT_CHARS = 24_000
+
+# Сколько PDF можно приложить к одному запросу. Тексты объединяются в один
+# договор с заголовками по именам файлов; ограничение проверяют и форма, и API.
+MAX_CONTRACT_FILES = 3
+
+# Сканы распознаёт Yandex Vision OCR тем же ключом и каталогом, что и модели.
+# Один HTTP-запрос к OCR ограничен общим таймаутом 60 с, ожидание асинхронной
+# операции — тем же лимитом. Страницы сверх лимита не отправляются в OCR:
+# это ограничивает стоимость и время на больших сканах.
+OCR_MAX_SCAN_PAGES = _env_positive_int("MAX_SCAN_PAGES", 30)
+OCR_TOTAL_TIMEOUT_SECONDS = 60.0
 
 # Ошибки доступа к модели: каталог существует, но конкретная модель в нём
 # недоступна (например, 403 Forbidden на gpt://.../model/latest).

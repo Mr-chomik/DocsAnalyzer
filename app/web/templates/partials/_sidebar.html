@@ -1,0 +1,67 @@
+{% from "partials/_icons.html" import icon %}
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-head">
+    <a class="brand" href="/" title="Новый диалог">
+      <span class="brand-mark">DA</span>
+      <span class="brand-text">
+        <strong>DocsAnalyzer</strong>
+        <small>анализ договоров</small>
+      </span>
+    </a>
+    <button class="icon-btn sidebar-close" type="button"
+            data-action="close-panels" title="Закрыть">
+      {{ icon("x", 16) }}
+    </button>
+  </div>
+
+  <form method="post" action="/dialogs">
+    <button class="btn btn-primary btn-block" type="submit">{{ icon("plus", 16) }} Новый диалог</button>
+  </form>
+
+  <div class="sidebar-section">
+    <p class="sidebar-label">Диалоги</p>
+    <nav class="dialog-list">
+      {% for group in dialog_groups %}
+      <details class="dialog-group" data-group="{{ group.label }}" open>
+        <summary class="dialog-group-label">
+          {{ icon("chevron", 12) }}<span>{{ group.label }}</span>
+        </summary>
+        {% for dialog in group.dialogs %}
+        <div class="dialog-row {% if dialog.id == dialog_id %}active{% endif %}">
+          <a class="dialog-link {% if dialog.id == dialog_id %}active{% endif %}"
+             href="/dialogs/{{ dialog.id }}" title="{{ dialog.id }}">
+            <span class="dialog-icon">{{ icon("message", 15) }}</span>
+            <span class="dialog-meta">
+              <strong>{{ dialog.title or dialog.id }}</strong>
+              <small>{{ dialog.mtime or "черновик" }}</small>
+            </span>
+          </a>
+          <div class="dialog-actions">
+            <button class="icon-btn dialog-action" type="button" title="Переименовать"
+                    hx-get="/dialogs/{{ dialog.id }}/rename"
+                    hx-target="#modal-root" hx-swap="innerHTML">
+              {{ icon("pencil", 14) }}
+            </button>
+            <button class="icon-btn dialog-action danger" type="button" title="Удалить"
+                    hx-get="/dialogs/{{ dialog.id }}/delete-request"
+                    hx-target="#modal-root" hx-swap="innerHTML">
+              {{ icon("trash", 14) }}
+            </button>
+          </div>
+        </div>
+        {% endfor %}
+      </details>
+      {% else %}
+      <p class="muted small">Пока нет диалогов</p>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <div class="sidebar-spacer"></div>
+
+  <button class="sidebar-settings" type="button"
+          hx-get="/memory" hx-target="#modal-root" hx-swap="innerHTML">
+    {{ icon("settings", 17) }}
+    <span>Настройки</span>
+  </button>
+</aside>
