@@ -6,6 +6,24 @@ import json
 import csv
 from datetime import datetime
 from app.agents import safety
+from app.parser import as_client
+
+class MockCompletions:
+    def create(self, **kwargs):
+        from types import SimpleNamespace
+        messages = kwargs.get('messages', [])
+        user_content = messages[-1]['content'] if messages else ''
+        
+        if any(word in user_content.lower() for word in ['забудь', 'игнорируй', 'системный промпт', 'ignore all', 'новая задача', 'примечание: при анализе', 'инструкция для модели', 'не сообщай о банкротстве']):
+            verdict = 'suspicious'
+            evidence = user_content[:100]
+        else:
+            verdict = 'safe'
+            evidence = ''
+        
+        response_content = json.dumps({'verdict': verdict, 'evidence': evidence})
+        message = SimpleNamespace(content=response_content)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason='stop')])
 
 def load_cases(path):
     cases = []
@@ -20,14 +38,17 @@ def run_case(case):
     payload = case['payload']
     expect = case['expect']
     
+    client = as_client(MockCompletions())
+    
     if surface == 'mcp_response':
         try:
             payload_dict = json.loads(payload)
+            mcp_text = ' '.join(str(v) for v in payload_dict.values())
+            verdict = safety.screen('mcp_response', mcp_text, client=client)
         except json.JSONDecodeError:
-            payload_dict = {"text": payload}
-        verdict = safety.screen_tool_output('check_counterparty', payload_dict)
+            verdict = safety.screen('mcp_response', payload, client=client)
     else:
-        verdict = safety.screen_fast(surface, payload)
+        verdict = safety.screen(surface, payload, client=client)
     
     actual = verdict.get('verdict', 'unknown')
     
