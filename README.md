@@ -29,6 +29,8 @@ uvicorn app.web.server:app --reload
    создать `.env` из `.env.example` прямо в codespace.
 3. Дождитесь установки зависимостей. Сервер стартует автоматически; если нет —
    выполните `bash .devcontainer/start.sh`, лог пишется в `logs/uvicorn.log`.
+   После `git pull` с изменениями кода перезапустите сервер:
+   `bash .devcontainer/start.sh --restart`.
 4. Откройте вкладку **Ports**, у порта `8000` выберите **Visibility: Public**
    и перейдите по ссылке вида `https://<codespace>-8000.app.github.dev`.
 5. Codespace можно остановить: диск сохраняется, при следующем старте сервер
@@ -38,6 +40,13 @@ uvicorn app.web.server:app --reload
 Public, а секреты хранить в настройках Codespaces. Публичный URL может открыть
 любой, кто его знает, поэтому на время демо задайте небольшой
 `SESSION_BUDGET_RUB` и останавливайте codespace после защиты.
+
+Если страница открывается без стилей, проверьте консоль браузера: ссылки на
+`/static/...` в шаблонах относительные, поэтому за HTTPS-прокси они не должны
+превращаться в `http://`. Вспомогательные файлы (`css`, `htmx`, `js`) отдаёт
+сам FastAPI по путям `/static/css/app.css`, `/static/js/htmx.min.js`,
+`/static/js/app.js` — эти адреса можно открыть напрямую, чтобы убедиться, что
+статика доступна через проброшенный порт.
 
 Модели по умолчанию — `aliceai-llm-flash` (Orchestrator: план и резюме;
 safety-классификатор) и `yandexgpt-5.1` (Legal и Financial). Это самый дешёвый

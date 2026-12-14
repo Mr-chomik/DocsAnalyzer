@@ -13,9 +13,11 @@
       if (panels.context) document.documentElement.classList.add("context-collapsed");
     } catch (error) {}
   </script>
-  <link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}?v={{ asset_version() }}">
-  <script src="{{ url_for('static', path='js/htmx.min.js') }}" defer></script>
-  <script src="{{ url_for('static', path='js/app.js') }}?v={{ asset_version() }}" defer></script>
+  {# Пути к статике только относительные: за TLS-прокси (Codespaces и т. п.)
+     абсолютный url_for отдаёт http:// и браузер блокирует CSS/JS как mixed content. #}
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version() }}">
+  <script src="/static/js/htmx.min.js" defer></script>
+  <script src="/static/js/app.js?v={{ asset_version() }}" defer></script>
 </head>
 <body>
 {% block body %}{% endblock %}

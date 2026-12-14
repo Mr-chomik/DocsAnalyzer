@@ -179,6 +179,19 @@ def test_landing_opens_new_dialog(web):
     assert "Чем помочь с договором?" in response.text
 
 
+def test_static_assets_use_relative_urls(web):
+    """Абсолютные http:// ссылки ломают страницу за TLS-прокси (Codespaces)."""
+    response = web.client.get("/")
+    assert response.status_code == 200
+    assert 'href="/static/css/app.css?v=' in response.text
+    assert 'src="/static/js/htmx.min.js"' in response.text
+    assert 'src="/static/js/app.js?v=' in response.text
+    assert "http://testserver/static/" not in response.text
+    css = web.client.get("/static/css/app.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+
+
 def test_healthz(web):
     response = web.client.get("/healthz")
     assert response.status_code == 200

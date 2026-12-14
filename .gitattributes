@@ -1,0 +1,3 @@
+# Скрипты запуска должны иметь LF: с CRLF bash в контейнере падает
+# с "bad interpreter".
+*.sh text eol=lf
