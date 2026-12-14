@@ -2,8 +2,6 @@ import json
 import time
 from types import SimpleNamespace
 
-import pytest
-
 from app.config import FAST_MODEL, MAX_CONTRACT_CHARS
 from app.main import run_pipeline
 from app.memory import UserMemory

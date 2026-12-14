@@ -687,11 +687,3 @@ def model_rows(metrics: dict) -> list[dict]:
         )
     rows.sort(key=lambda row: row["cost"], reverse=True)
     return rows
-
-
-def safe_text(value) -> str:
-    return str(value if value is not None else "")
-
-
-def path_name(path: Path) -> str:
-    return path.name

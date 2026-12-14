@@ -7,7 +7,6 @@ markdown-отчёт с финансовыми рисками и ссылками
 
 from __future__ import annotations
 
-import json
 import re
 
 from app.agents.report_utils import requirements_check_markdown

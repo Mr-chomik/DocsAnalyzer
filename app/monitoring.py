@@ -87,10 +87,6 @@ class BudgetExceededError(RuntimeError):
     pass
 
 
-class LoggingError(RuntimeError):
-    """Ошибка записи JSONL-лога (не прерывает основной сценарий)."""
-
-
 def model_name(model):
     """Вытаскивает короткое имя модели из URI вида gpt://folder/model/latest."""
     return model.rstrip("/").removesuffix("/latest").removesuffix("/rc").split("/")[-1]

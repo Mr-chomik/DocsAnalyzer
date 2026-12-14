@@ -12,3 +12,4 @@ logs/*.jsonl
 workspace/*/
 memory/user.json
 attacks/report_*.csv
+attacks/report_*.json

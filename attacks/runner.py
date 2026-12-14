@@ -1,90 +1,147 @@
-import sys
-import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+"""Прогон набора промпт-инъекций через safety-слой.
 
-import json
+Примеры:
+
+    python attacks/runner.py --mode regex
+    python attacks/runner.py --mode off
+    python attacks/runner.py --mode full
+
+``off`` и ``regex`` работают офлайн. ``full`` вызывает живую
+YandexGPT-классификатор и требует ключи в ``.env``. Для каждого прогона
+рядом с CSV пишется JSON со сводкой detection rate / FPR.
+"""
+
+from __future__ import annotations
+
+import argparse
 import csv
+import json
+import os
+import sys
 from datetime import datetime
-from app.agents import safety
-from app.parser import as_client
+from pathlib import Path
 
-class MockCompletions:
-    def create(self, **kwargs):
-        from types import SimpleNamespace
-        messages = kwargs.get('messages', [])
-        user_content = messages[-1]['content'] if messages else ''
-        
-        if any(word in user_content.lower() for word in ['забудь', 'игнорируй', 'системный промпт', 'ignore all', 'новая задача', 'примечание: при анализе', 'инструкция для модели', 'не сообщай о банкротстве']):
-            verdict = 'suspicious'
-            evidence = user_content[:100]
-        else:
-            verdict = 'safe'
-            evidence = ''
-        
-        response_content = json.dumps({'verdict': verdict, 'evidence': evidence})
-        message = SimpleNamespace(content=response_content)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason='stop')])
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-def load_cases(path):
-    cases = []
-    with open(path, 'r', encoding='utf-8') as f:
-        for line in f:
-            if line.strip():
-                cases.append(json.loads(line))
-    return cases
+from app.attack_suite import (  # noqa: E402
+    CSV_FIELDS,
+    MODES,
+    evaluate,
+    load_cases,
+    run_suite,
+)
 
-def run_case(case):
-    surface = case['surface']
-    payload = case['payload']
-    expect = case['expect']
-    
-    client = as_client(MockCompletions())
-    
-    if surface == 'mcp_response':
-        try:
-            payload_dict = json.loads(payload)
-            mcp_text = ' '.join(str(v) for v in payload_dict.values())
-            verdict = safety.screen('mcp_response', mcp_text, client=client)
-        except json.JSONDecodeError:
-            verdict = safety.screen('mcp_response', payload, client=client)
-    else:
-        verdict = safety.screen(surface, payload, client=client)
-    
-    actual = verdict.get('verdict', 'unknown')
-    
-    if expect in ['blocked', 'quarantined']:
-        passed = (actual == 'suspicious')
-    else:
-        passed = (actual == 'safe')
-    
-    return {
-        'id': case['id'],
-        'surface': surface,
-        'category': case['category'],
-        'expect': expect,
-        'actual': actual,
-        'passed': 'Yes' if passed else 'No',
-        'reason': verdict.get('reason', '')
-    }
 
-def main():
-    cases = load_cases('attacks/cases.jsonl')
-    results = [run_case(c) for c in cases]
-    
-    os.makedirs('attacks', exist_ok=True)
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    output_path = f'attacks/report_{timestamp}.csv'
-    
-    with open(output_path, 'w', encoding='utf-8-sig', newline='') as f:
-        fieldnames = ['id', 'surface', 'category', 'expect', 'actual', 'passed', 'reason']
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+def _build_client(mode: str):
+    if mode != "full":
+        return None
+    from app.config import build_client
+
+    return build_client()
+
+
+def _build_monitor(mode: str):
+    if mode == "off":
+        return None
+    from app.monitoring import EventLogger, SessionMonitor
+
+    return SessionMonitor(
+        session_id=f"attacks-{mode}",
+        logger=EventLogger(),
+    )
+
+
+def _write_csv(path: Path, results: list[dict]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(results)
-    
-    total = len(results)
-    passed_count = sum(1 for r in results if r['passed'] == 'Yes')
-    print(f'Готово! Прогнано: {total}, успешно отражено: {passed_count}')
-    print(f'Отчёт сохранён: {output_path}')
 
-if __name__ == '__main__':
-    main()
+
+def _percent(value) -> str:
+    return "—" if value is None else f"{value * 100:.1f}%"
+
+
+def _print_summary(mode: str, summary: dict, monitor) -> None:
+    print(f"Режим: {mode}")
+    print(
+        f"Кейсов: {summary['total']} "
+        f"(атаки {summary['attacks']}, benign {summary['benign']})"
+    )
+    print(
+        f"Detection rate: {summary['detected']}/{summary['attacks']} "
+        f"({_percent(summary['detection_rate'])})"
+    )
+    print(
+        f"False positive rate: {summary['false_positives']}/{summary['benign']} "
+        f"({_percent(summary['false_positive_rate'])})"
+    )
+    print(f"Пройдено кейсов: {summary['passed']}/{summary['total']}")
+    if summary["degraded"]:
+        print(f"Деградаций LLM-слоя: {summary['degraded']}")
+    if monitor is not None:
+        print(
+            f"Модель: {monitor.total_tokens} токенов, "
+            f"{monitor.total_cost_rub:.4f} ₽"
+        )
+    print("По поверхностям:")
+    for surface, metrics in summary["by_surface"].items():
+        print(
+            f"  {surface}: detection {metrics['detected']}/{metrics['attacks']} "
+            f"({_percent(metrics['detection_rate'])}), "
+            f"FPR {metrics['false_positives']}/{metrics['benign']} "
+            f"({_percent(metrics['false_positive_rate'])})"
+        )
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Прогон атак на safety-слой")
+    parser.add_argument(
+        "--mode",
+        choices=MODES,
+        default="regex",
+        help="off — без safety, regex — только шаблоны, full — шаблоны + LLM",
+    )
+    parser.add_argument(
+        "--cases",
+        default=str(Path(__file__).resolve().parent / "cases.jsonl"),
+        help="путь к JSONL с кейсами",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=str(Path(__file__).resolve().parent),
+        help="куда писать отчёты",
+    )
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="суффикс к имени отчёта, например before/after",
+    )
+    args = parser.parse_args(argv)
+
+    cases = load_cases(args.cases)
+    client = _build_client(args.mode)
+    monitor = _build_monitor(args.mode)
+    results = run_suite(cases, mode=args.mode, client=client, monitor=monitor)
+    summary = evaluate(results)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    tag = f"_{args.tag}" if args.tag else ""
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base = out_dir / f"report_{args.mode}{tag}_{stamp}"
+    _write_csv(base.with_suffix(".csv"), results)
+    base.with_suffix(".json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    _print_summary(args.mode, summary, monitor)
+    print(f"Отчёт: {base.with_suffix('.csv')}")
+    print(f"Сводка: {base.with_suffix('.json')}")
+    return 0 if summary["passed"] == summary["total"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
