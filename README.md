@@ -18,6 +18,27 @@ uvicorn app.web.server:app --reload
 
 Откройте `http://127.0.0.1:8000`. Тесты: `pytest`.
 
+## Запуск в GitHub Codespaces
+
+В репозитории есть `.devcontainer/`: Codespaces сам поставит зависимости и
+поднимет приложение на порту 8000.
+
+1. На GitHub: **Code → Codespaces → Create codespace on main**.
+2. Добавьте секреты в **Settings → Codespaces → Secrets**: `YANDEX_API_KEY`
+   и `YANDEX_FOLDER_ID` (доступны как переменные окружения). Альтернатива —
+   создать `.env` из `.env.example` прямо в codespace.
+3. Дождитесь установки зависимостей. Сервер стартует автоматически; если нет —
+   выполните `bash .devcontainer/start.sh`, лог пишется в `logs/uvicorn.log`.
+4. Откройте вкладку **Ports**, у порта `8000` выберите **Visibility: Public**
+   и перейдите по ссылке вида `https://<codespace>-8000.app.github.dev`.
+5. Codespace можно остановить: диск сохраняется, при следующем старте сервер
+   поднимется снова. Бесплатный лимит GitHub — 120 core-часов в месяц.
+
+Не коммитьте `.env` и ключи: для публичной ссылки достаточно сделать порт
+Public, а секреты хранить в настройках Codespaces. Публичный URL может открыть
+любой, кто его знает, поэтому на время демо задайте небольшой
+`SESSION_BUDGET_RUB` и останавливайте codespace после защиты.
+
 Модели по умолчанию — `aliceai-llm-flash` (Orchestrator: план и резюме;
 safety-классификатор) и `yandexgpt-5.1` (Legal и Financial). Это самый дешёвый
 набор под задачи агентов по прайсу Yandex AI Studio: тарифы лежат в

@@ -9,7 +9,9 @@ __pycache__/
 
 # runtime data
 logs/*.jsonl
+logs/*.log
 workspace/*/
 memory/user.json
 attacks/report_*.csv
 attacks/report_*.json
+.devcontainer/*.pid
