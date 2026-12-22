@@ -126,12 +126,37 @@
     preview.hidden = files.length === 0;
   }
 
+  const TOAST_DURATION_MS = 4200;
+  const TOAST_ERROR_DURATION_MS = 6000;
+
   function toast(node) {
-    if (!node) return;
+    if (!node || node.dataset.toastBound === "1") return;
+    node.dataset.toastBound = "1";
+    const delay = node.classList.contains("toast-error")
+      ? TOAST_ERROR_DURATION_MS
+      : TOAST_DURATION_MS;
     setTimeout(() => {
       node.classList.add("leaving");
       setTimeout(() => node.remove(), 200);
-    }, 4200);
+    }, delay);
+  }
+
+  function bindToasts(scope) {
+    if (!scope || !scope.querySelectorAll) return;
+    if (scope.classList && scope.classList.contains("toast")) toast(scope);
+    scope.querySelectorAll(".toast").forEach(toast);
+  }
+
+  function observeToasts() {
+    const toastRoot = document.getElementById("toast-root");
+    if (!toastRoot) return;
+    bindToasts(toastRoot);
+    if (toastRoot.dataset.toastObserver === "1") return;
+    toastRoot.dataset.toastObserver = "1";
+    // HTMX вставляет OOB-тосты в #toast-root, а afterSwap получает основной
+    // target, поэтому новые узлы ловим наблюдением за самим контейнером.
+    const observer = new MutationObserver(() => bindToasts(toastRoot));
+    observer.observe(toastRoot, { childList: true, subtree: true });
   }
 
   function bindComposer(scope) {
@@ -271,7 +296,8 @@
     if (!target) return;
     bindComposer(target);
     bindDialogGroups(target);
-    target.querySelectorAll(".toast").forEach(toast);
+    bindToasts(target);
+    observeToasts();
     if (target.id === "chat-stream") {
       const empty = target.querySelector(".empty-chat");
       if (empty) empty.remove();
@@ -288,7 +314,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     bindComposer(document);
     bindDialogGroups(document);
-    document.querySelectorAll(".toast").forEach(toast);
+    observeToasts();
     scrollChat();
   });
 })();

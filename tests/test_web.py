@@ -205,6 +205,15 @@ def test_static_assets_use_relative_urls(web):
     assert "text/css" in css.headers["content-type"]
 
 
+def test_toasts_auto_dismiss_oob_swaps(web):
+    js = web.client.get("/static/js/app.js")
+    assert js.status_code == 200
+    assert "MutationObserver" in js.text
+    assert "TOAST_DURATION_MS" in js.text
+    assert "TOAST_ERROR_DURATION_MS" in js.text
+    assert "observeToasts()" in js.text
+
+
 def test_healthz(web):
     response = web.client.get("/healthz")
     assert response.status_code == 200
