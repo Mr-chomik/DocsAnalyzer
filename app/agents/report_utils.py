@@ -150,6 +150,17 @@ def _verdict_from_cues(lowered: str) -> str | None:
     return None
 
 
+def _plain_requirement_text(text: str) -> str:
+    return re.sub(
+        r"[^a-zа-я0-9]+", " ", (text or "").lower().replace("ё", "е")
+    ).strip()
+
+
+def _is_heading_candidate(text: str) -> bool:
+    stripped = (text or "").strip().strip("*#_ ").strip()
+    return stripped.endswith(":")
+
+
 def _requirement_verdict(
     requirement: str, report_tokens: set[str], reports_text: str
 ) -> tuple[str, str]:
@@ -163,26 +174,47 @@ def _requirement_verdict(
     if not (keys <= report_tokens):
         return "не проверено", "требование не упомянуто в отчётах агентов"
     candidates = []
+    exact_verdicts: list[tuple[str, str]] = []
+    other_verdicts: list[tuple[str, str]] = []
+    requirement_plain = _plain_requirement_text(requirement)
     for sentence in _SENTENCE_SPLIT_RE.split(cleaned_report):
         clean = sentence.strip()
         if not clean:
             continue
         stripped = _without_requirement(clean, requirement)
         tokens = set(build_vocabulary([stripped]))
-        if keys & tokens:
-            candidates.append(clean)
+        if not (keys & tokens):
+            continue
+        candidates.append(clean)
+        # Заголовки вроде «Риск высокой предоплаты:» не являются выводом
+        # и не должны перебивать явное «соблюдено» в соседней строке.
+        if _is_heading_candidate(clean):
+            continue
+        verdict = _verdict_from_cues(stripped)
+        if verdict is None:
+            continue
+        target = (
+            exact_verdicts
+            if requirement_plain and requirement_plain in _plain_requirement_text(clean)
+            else other_verdicts
+        )
+        target.append((verdict, clean))
+    chosen = (
+        exact_verdicts[0]
+        if exact_verdicts
+        else (other_verdicts[0] if other_verdicts else None)
+    )
+    if chosen is not None:
+        verdict, source_sentence = chosen
+        snippet = " ".join(source_sentence.split())
+        if len(snippet) > 220:
+            snippet = snippet[:219].rstrip() + "…"
+        return verdict, f"в отчёте: «{snippet}»"
     if not candidates:
         return "не проверено", "требование не упомянуто в отчётах агентов"
     snippet = " ".join(candidates[0].split())
     if len(snippet) > 220:
         snippet = snippet[:219].rstrip() + "…"
-    lowered = " ".join(candidates).lower().replace("ё", "е")
-    lowered = _without_requirement(lowered, requirement)
-    verdict = _verdict_from_cues(lowered)
-    if verdict == "нарушено":
-        return "нарушено", f"в отчёте: «{snippet}»"
-    if verdict == "соблюдено":
-        return "соблюдено", f"в отчёте: «{snippet}»"
     return (
         "не проверено",
         f"требование упомянуто без однозначного вывода: «{snippet}»",

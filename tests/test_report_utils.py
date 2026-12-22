@@ -78,6 +78,17 @@ def test_requirement_verdict_ignores_quoted_requirement_and_check_sections():
     assert _verdict_for(requirement, quoted_only)[0] == "не проверено"
 
 
+def test_requirement_verdict_ignores_risk_heading_above_explicit_compliance():
+    requirement = "без 100% предоплаты"
+    report = (
+        "## Финансовые риски\n\n"
+        "**Риск высокой предоплаты:**\n"
+        "- Без 100% предоплаты — соблюдено.\n"
+    )
+    verdict = _verdict_for(requirement, report)
+    assert verdict[0] == "соблюдено"
+
+
 def test_requirement_compliance_markdown_lists_all_requirements():
     requirements = [
         "предоплата не выше 30%",
