@@ -347,17 +347,37 @@ class WordOverlapIndex:
         min_score: float = 0.0,
         max_per_doc: int | None = None,
         max_per_article: int | None = None,
+        weights: list[float] | None = None,
     ) -> list[tuple[NormChunk, float]]:
         _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
+        if weights is not None:
+            _validate_query_weights(queries, weights)
         best: dict[str, tuple[NormChunk, float]] = {}
-        for query in queries:
+        fused: dict[str, float] = {}
+        for position, query in enumerate(queries):
             if not isinstance(query, str) or not query.strip():
                 continue
+            weight = 1.0 if weights is None else weights[position]
             for index, score in self._scores(query.strip()).items():
                 chunk = self.chunks[index]
-                previous = best.get(chunk.doc_id)
-                if previous is None or score > previous[1]:
-                    best[chunk.doc_id] = (chunk, score)
+                if weights is None:
+                    previous = best.get(chunk.doc_id)
+                    if previous is None or score > previous[1]:
+                        best[chunk.doc_id] = (chunk, score)
+                else:
+                    # Взвешенная сумма квадратов: совпадение с несколькими
+                    # тематическими запросами усиливает фрагмент, а не теряется
+                    # при выборе только максимума.
+                    best.setdefault(chunk.doc_id, (chunk, 0.0))
+                    fused[chunk.doc_id] = fused.get(chunk.doc_id, 0.0) + (
+                        score * weight
+                    ) ** 2
+        if weights is not None:
+            scored = [
+                (best[doc_id][0], math.sqrt(value))
+                for doc_id, value in fused.items()
+            ]
+            return _rank_scored(scored, top_k, min_score, max_per_doc, max_per_article)
         return _rank_scored(
             list(best.values()), top_k, min_score, max_per_doc, max_per_article
         )
@@ -421,6 +441,21 @@ def _validate_search_args(
         raise ValueError(
             "max_per_article должен быть положительным целым или None"
         )
+
+
+def _validate_query_weights(
+    queries: list[str], weights: list[float]
+) -> None:
+    if len(weights) != len(queries):
+        raise ValueError("Число весов запросов должно совпадать с числом запросов")
+    if any(
+        not isinstance(weight, (int, float))
+        or isinstance(weight, bool)
+        or not math.isfinite(weight)
+        or weight <= 0
+        for weight in weights
+    ):
+        raise ValueError("Веса запросов должны быть положительными конечными числами")
 
 
 def _rank_scored(
@@ -533,15 +568,21 @@ def search_norms_many(
     min_score: float = 0.0,
     max_per_doc: int | None = None,
     max_per_article: int | None = None,
+    weights: list[float] | None = None,
     with_scores: bool = False,
 ):
     """Ищет по нескольким запросам сразу и объединяет результаты без дублей.
 
     Для WordOverlapIndex используется обратный индекс: считаются только
     фрагменты, где встречаются слова запроса. Для внешних эмбеддеров векторы
-    корпуса считаются один раз. В обоих случаях остаётся лучшая оценка.
+    корпуса считаются один раз. Без ``weights`` остаётся лучшая оценка; с
+    весами оценки нескольких запросов суммируются как евклидова норма
+    (взвешенная сумма квадратов), чтобы тематические совпадения усиливали
+    друг друга.
     """
     _validate_search_args(top_k, min_score, max_per_doc, max_per_article)
+    if weights is not None:
+        _validate_query_weights(queries, weights)
     if not chunks or not queries:
         return []
     if isinstance(embedder, WordOverlapIndex):
@@ -552,69 +593,382 @@ def search_norms_many(
             min_score=min_score,
             max_per_doc=max_per_doc,
             max_per_article=max_per_article,
+            weights=weights,
         )
         return result if with_scores else [chunk for chunk, _ in result]
     chunk_vectors = embedder.embed([c.text for c in chunks])
     if len(chunk_vectors) != len(chunks):
         raise ValueError("Число векторов отличается от числа фрагментов")
     best: dict[str, tuple[NormChunk, float]] = {}
-    for query in queries:
+    fused: dict[str, float] = {}
+    for position, query in enumerate(queries):
         if not isinstance(query, str) or not query.strip():
             continue
+        weight = 1.0 if weights is None else weights[position]
         query_vector = _query_vector(embedder, query.strip())
         for chunk, vec in zip(chunks, chunk_vectors):
             score = cosine_similarity(query_vector, vec)
-            previous = best.get(chunk.doc_id)
-            if previous is None or score > previous[1]:
-                best[chunk.doc_id] = (chunk, score)
+            if weights is None:
+                previous = best.get(chunk.doc_id)
+                if previous is None or score > previous[1]:
+                    best[chunk.doc_id] = (chunk, score)
+            else:
+                best.setdefault(chunk.doc_id, (chunk, 0.0))
+                fused[chunk.doc_id] = fused.get(chunk.doc_id, 0.0) + (
+                    score * weight
+                ) ** 2
+    if weights is not None:
+        scored = [
+            (best[doc_id][0], math.sqrt(value))
+            for doc_id, value in fused.items()
+        ]
+    else:
+        scored = list(best.values())
     result = _rank_scored(
-        list(best.values()), top_k, min_score, max_per_doc, max_per_article
+        scored, top_k, min_score, max_per_doc, max_per_article
     )
     return result if with_scores else [chunk for chunk, _ in result]
 
 
 # Темы, по которым имеет смысл искать нормативку в тексте договора.
 # Запросы короткие: так лексический поиск не размывается служебными словами.
-# Сначала идут темы типа договора: они дают профильные статьи глав 30, 37, 39
-# ГК РФ, а не только общие нормы о сделках.
-_TOPIC_QUERIES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("поставка товар", ("постав",)),
-    ("подряд работы", ("подряд", "работ")),
-    ("услуги оказание", ("услуг", "оказан")),
-    ("аренда имущество", ("аренд", "наем", "найм")),
-    ("купля-продажа товар", ("купл", "продаж", "продав")),
-    ("неустойка штраф пени", ("неустойк", "штраф", "пен", "просрочк")),
+# Для каждой темы заданы маркеры в тексте и взвешенные расширения: несколько
+# близких юридических формулировок повышают шанс найти нужную статью, даже
+# если в договоре использованы другие слова («предоплата», «стоимость»,
+# «одностороннее изменение»).
+_TOPIC_DEFS: tuple[
+    tuple[str, tuple[str, ...], tuple[str, ...], tuple[tuple[str, float], ...]], ...
+] = (
+    (
+        "поставка товар",
+        ("постав",),
+        (),
+        (
+            ("поставка товар", 1.0),
+            ("договор поставки", 0.9),
+            ("периоды поставки товаров", 0.8),
+            ("расчеты за поставляемые товары", 0.85),
+            ("принятие товаров покупателем", 0.75),
+            ("выборка товаров", 0.6),
+            ("неустойка за недопоставку или просрочку поставки товаров", 0.75),
+            ("односторонний отказ от исполнения договора поставки", 0.85),
+            ("последствия поставки товаров ненадлежащего качества", 0.75),
+        ),
+    ),
+    (
+        "подряд работы",
+        ("подряд", "работ"),
+        (),
+        (
+            ("подряд работы", 1.0),
+            ("договор подряда", 0.9),
+            ("приемка заказчиком работы", 0.75),
+            ("порядок оплаты работы", 0.8),
+            ("качество работы гарантия", 0.75),
+            ("сроки выполнения работы", 0.7),
+        ),
+    ),
+    (
+        "услуги оказание",
+        ("услуг", "оказан"),
+        (),
+        (
+            ("услуги оказание", 1.0),
+            ("возмездное оказание услуг", 0.9),
+            ("оплата услуг", 0.7),
+            ("односторонний отказ от исполнения договора возмездного оказания услуг", 0.7),
+        ),
+    ),
+    (
+        "аренда имущество",
+        ("аренд", "наем", "найм"),
+        (),
+        (
+            ("аренда имущество", 1.0),
+            ("договор аренды", 0.9),
+        ),
+    ),
+    (
+        "купля-продажа товар",
+        ("купл", "продаж", "продав"),
+        (),
+        (
+            ("купля-продажа товар", 1.0),
+            ("договор купли-продажи", 0.9),
+        ),
+    ),
+    (
+        "неустойка штраф пени",
+        ("неустойк", "штраф", "пен", "просрочк"),
+        (),
+        (
+            ("неустойка штраф пени", 1.0),
+            ("понятие неустойки", 0.85),
+            ("форма соглашения о неустойке", 0.6),
+            ("законная неустойка", 0.6),
+            ("уменьшение неустойки несоразмерность", 0.8),
+            ("убытки и неустойка", 0.7),
+            ("неустойка за недопоставку или просрочку поставки товаров", 0.75),
+        ),
+    ),
+    (
+        "оплата аванс предоплата расчет",
+        ("оплат", "предоплат", "аванс", "расчет", "платеж", "стоимост"),
+        (),
+        (
+            ("оплата аванс предоплата расчет", 1.0),
+            ("предварительная оплата товара", 0.85),
+            ("расчеты за поставляемые товары", 0.8),
+            ("встречное исполнение обязательства", 0.7),
+            ("порядок оплаты работы", 0.6),
+            ("ответственность за неисполнение денежного обязательства", 0.55),
+            ("срок исполнения обязательства", 0.6),
+            ("проценты по денежному обязательству", 0.55),
+        ),
+    ),
+    (
+        "ответственность убытки возмещение",
+        ("ответственност", "убыт", "возмещен"),
+        (),
+        (
+            ("ответственность убытки возмещение", 0.8),
+            ("возмещение убытков", 0.85),
+            ("обязанность должника возместить убытки", 0.85),
+            ("убытки и неустойка", 0.75),
+            ("возмещение убытков упущенная выгода", 0.8),
+            ("ответственность за неисполнение денежного обязательства", 0.65),
+            ("ответственность и исполнение обязательства в натуре", 0.65),
+        ),
+    ),
+    (
+        "изменение цены договор",
+        (),
+        (
+            r"(?:измен\w*|изменит\w*)[^.]{0,80}(?:цен|стоимост)",
+            r"(?:цен|стоимост)\w*[^.]{0,80}(?:измен|изменит)",
+        ),
+        (
+            ("изменение цены после заключения договора", 1.1),
+            ("цена товара изменение цены", 0.9),
+            ("цена договора", 0.65),
+            ("одностороннее изменение условий обязательства", 0.7),
+            ("свобода договора условия", 0.45),
+            ("цена работы", 0.55),
+        ),
+    ),
+    (
+        "расторжение отказ от договора",
+        ("расторж", "односторонн", "отказ от договора", "прекращени"),
+        (),
+        (
+            ("расторжение отказ от договора", 0.8),
+            ("недопустимость одностороннего отказа от исполнения обязательства", 0.9),
+            ("одностороннее изменение условий обязательства", 0.85),
+            ("основания изменения и расторжения договора", 0.85),
+            ("порядок изменения и расторжения договора", 0.75),
+            ("последствия изменения и расторжения договора", 0.65),
+            ("односторонний отказ от исполнения договора поставки", 0.8),
+            ("отказ от договора исполнения договора", 0.65),
+        ),
+    ),
+    (
+        "действие договора",
+        (),
+        (
+            r"продлен|пролонг|автоматическ\w*[^.]{0,80}(?:продолж|возобнов)",
+            r"срок\w*\s+действ|действ\w*\s+договор",
+        ),
+        (
+            ("действие договора", 1.0),
+            ("срок действия договора", 0.8),
+            ("порядок изменения и расторжения договора", 0.5),
+        ),
+    ),
+    (
+        "подсудность споры претензия",
+        ("подсуд", "арбитраж", "спор", "претенз"),
+        (),
+        (
+            ("подсудность споры претензия", 0.8),
+            ("судебная защита гражданских прав", 1.1),
+            ("преддоговорные споры", 0.95),
+            ("урегулирование разногласий при заключении договора поставки", 1.0),
+            ("свобода договора", 0.45),
+        ),
+    ),
+    (
+        "сроки исполнения просрочка",
+        ("срок", "просроч", "дата"),
+        (),
+        (
+            ("сроки исполнения просрочка", 0.7),
+            ("срок исполнения обязательства", 0.85),
+            ("периоды поставки товаров", 0.8),
+            ("просрочка должника", 0.75),
+            ("сроки выполнения работы", 0.65),
+        ),
+    ),
+    (
+        "гарантийные обязательства качество",
+        ("гарант", "качеств", "недостатк", "брак", "некомплект"),
+        (),
+        (
+            ("гарантийные обязательства качество", 0.8),
+            ("последствия поставки товаров ненадлежащего качества", 0.85),
+            ("поставка товар ненадлежащего качества недостатки", 0.8),
+            ("гарантия качества работы", 0.75),
+            ("ответственность подрядчика за ненадлежащее качество работы", 0.7),
+            ("качество товара", 0.7),
+            ("сроки обнаружения ненадлежащего качества", 0.6),
+        ),
+    ),
+    (
+        "принятие товаров покупателем",
+        ("принят", "приемк", "выборк", "недопостав"),
+        (),
+        (
+            ("принятие товаров покупателем", 1.0),
+            ("выборка товаров", 0.75),
+            ("восполнение недопоставки товаров", 0.7),
+            ("права покупателя в случае недопоставки товаров", 0.65),
+            ("ответственное хранение товара не принятого покупателем", 0.65),
+            ("приемка заказчиком работы", 0.7),
+        ),
+    ),
     (
         "уменьшение неустойки несоразмерность",
         ("неустойк", "штраф", "пен", "просрочк"),
+        (),
+        (
+            ("уменьшение неустойки несоразмерность", 0.7),
+            ("уменьшение неустойки", 0.85),
+            ("несоразмерность неустойки последствиям нарушения", 0.8),
+        ),
     ),
-    ("ответственность убытки возмещение", ("ответственност", "убыт", "возмещен")),
-    ("оплата аванс предоплата расчет", ("оплат", "предоплат", "аванс", "расчет")),
-    ("расторжение отказ от договора", ("расторж", "односторонн", "отказ от договора")),
-    ("сроки исполнения просрочка", ("срок", "просроч", "дата")),
-    ("подсудность споры претензия", ("подсуд", "арбитраж", "спор", "претенз")),
-    ("персональные данные конфиденциальность", ("персональн", "конфиденц")),
-    ("налоги ндс счет-фактура", ("ндс", "налог", "счет-фактур")),
-    ("закупки контракт тендер", ("закупк", "контракт", "тендер")),
-    ("банкротство ликвидация", ("банкрот", "ликвидац", "несостоятельн")),
-    ("крупная сделка заинтересованность", ("крупн", "заинтересованн")),
-    ("гарантийные обязательства качество", ("гарант", "качеств", "недостатк")),
-    ("договор условия обязательства", ("договор", "соглашен", "контракт")),
+    (
+        "персональные данные конфиденциальность",
+        ("персональн", "конфиденц"),
+        (),
+        (
+            ("персональные данные конфиденциальность", 1.0),
+            ("конфиденциальность полученной сторонами информации", 0.7),
+            ("согласие субъекта персональных данных", 0.55),
+        ),
+    ),
+    (
+        "налоги ндс счет-фактура",
+        ("ндс", "налог", "счет-фактур"),
+        (),
+        (
+            ("налоги ндс счет-фактура", 1.0),
+            ("сумма налога счет-фактура", 0.7),
+            ("налоговые вычеты", 0.5),
+        ),
+    ),
+    (
+        "закупки контракт тендер",
+        ("закупк", "контракт", "тендер"),
+        (),
+        (
+            ("закупки контракт тендер", 0.8),
+            ("контракт закупки товаров работ услуг", 0.7),
+            ("реестр недобросовестных поставщиков", 0.65),
+        ),
+    ),
+    (
+        "банкротство ликвидация",
+        ("банкрот", "ликвидац", "несостоятельн"),
+        (),
+        (
+            ("банкротство ликвидация", 0.8),
+            ("ответственность общества", 0.55),
+        ),
+    ),
+    (
+        "крупная сделка заинтересованность",
+        ("крупн", "заинтересованн"),
+        (),
+        (
+            ("крупная сделка заинтересованность", 0.8),
+            ("крупные сделки общества", 0.65),
+            ("заинтересованность в совершении обществом сделки", 0.65),
+        ),
+    ),
+    (
+        "договор условия обязательства",
+        ("договор", "соглашен", "контракт"),
+        (),
+        (
+            ("договор условия обязательства", 0.45),
+            ("свобода договора", 0.4),
+            ("действие договора", 0.35),
+            ("толкование договора", 0.35),
+        ),
+    ),
 )
+
+
+def _normalize_contract_text(contract_text: str) -> str:
+    return (contract_text or "").lower().replace("ё", "е")
+
+
+def _topic_matches(
+    text: str, markers: tuple[str, ...], patterns: tuple[str, ...]
+) -> bool:
+    if any(marker in text for marker in markers):
+        return True
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _active_topics(
+    contract_text: str, max_queries: int
+) -> list[tuple[tuple[str, float], ...]]:
+    if type(max_queries) is not int or max_queries <= 0:
+        raise ValueError("max_queries должен быть положительным целым")
+    text = _normalize_contract_text(contract_text)
+    active: list[tuple[tuple[str, float], ...]] = []
+    for _query, markers, patterns, expansions in _TOPIC_DEFS:
+        if not _topic_matches(text, markers, patterns):
+            continue
+        active.append(expansions)
+        if len(active) >= max_queries:
+            break
+    return active
 
 
 def build_queries(contract_text: str, max_queries: int = 8) -> list[str]:
     """Строит набор поисковых запросов по темам, найденным в договоре."""
     if type(max_queries) is not int or max_queries <= 0:
         raise ValueError("max_queries должен быть положительным целым")
-    text = (contract_text or "").lower().replace("ё", "е")
+    text = _normalize_contract_text(contract_text)
     queries: list[str] = []
-    for query, markers in _TOPIC_QUERIES:
-        if any(marker in text for marker in markers):
+    for query, markers, patterns, _expansions in _TOPIC_DEFS:
+        if _topic_matches(text, markers, patterns):
             queries.append(query)
             if len(queries) >= max_queries:
                 break
     return queries
+
+
+def _build_weighted_queries(
+    contract_text: str, max_queries: int = 8
+) -> tuple[list[str], list[float]]:
+    """Возвращает тематические запросы с весами без дублей для ранжирования."""
+    active = _active_topics(contract_text, max_queries)
+    queries: list[str] = []
+    weights: list[float] = []
+    positions: dict[str, int] = {}
+    for expansions in active:
+        for query, weight in expansions:
+            existing = positions.get(query)
+            if existing is not None:
+                if weight > weights[existing]:
+                    weights[existing] = weight
+                continue
+            positions[query] = len(queries)
+            queries.append(query)
+            weights.append(weight)
+    return queries, weights
 
 
 # Профильные документы для типов договора. Пустой кортеж означает, что
@@ -694,7 +1048,9 @@ def build_norm_context(
 
     if embedder is None or isinstance(embedder, WordOverlapEmbedder):
         embedder = WordOverlapIndex(chunks)
-    queries = build_queries(contract_text, max_queries=max_queries)
+    queries, weights = _build_weighted_queries(
+        contract_text, max_queries=max_queries
+    )
     found = search_norms_many(
         queries,
         chunks,
@@ -703,6 +1059,7 @@ def build_norm_context(
         min_score=min_score,
         max_per_doc=max_per_doc,
         max_per_article=max_per_article,
+        weights=weights,
     )
     if cache_key is not None:
         with _RAG_CONTEXT_LOCK:

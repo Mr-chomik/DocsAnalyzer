@@ -18,11 +18,77 @@ MAX_OUTPUT_TOKENS = 2_000
 
 # ИНН организации (10 цифр) или ИП (12 цифр) рядом с подписью «ИНН».
 _INN_RE = re.compile(r"ИНН\s*:?\s*(\d{10}|\d{12})", re.IGNORECASE)
-_ROLE_RE = re.compile(
-    r"(поставщик|покупатель|продавец|заказчик|исполнитель|подрядчик|"
-    r"арендодатель|арендатор|лицензиар|лицензиат)",
+_ROLE_FORMS = (
+    r"поставщик(?:а|у|ом|е|и|ов|ам|ами|ах)?",
+    r"покупател(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)?",
+    r"продав(?:ец|ц(?:а|у|ом|е|ы|ов|ам|ами|ах)?)",
+    r"заказчик(?:а|у|ом|е|и|ов|ам|ами|ах)?",
+    r"исполнител(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)?",
+    r"подрядчик(?:а|у|ом|е|и|ов|ам|ами|ах)?",
+    r"арендодател(?:ь|я|ю|ем|е|и|ей|ям|ями|ях)?",
+    r"арендатор(?:а|у|ом|е|ы|ов|ам|ами|ах)?",
+    r"лицензиар(?:а|у|ом|е|ы|ов|ам|ами|ах)?",
+    r"лицензиат(?:а|у|ом|е|ы|ов|ам|ами|ах)?",
+)
+_ROLE_PATTERN = "|".join(_ROLE_FORMS)
+_ROLE_RE = re.compile(rf"(?<![а-яёa-z])({_ROLE_PATTERN})(?![а-яёa-z])", re.IGNORECASE)
+_ROLE_CANONICAL = (
+    ("поставщик", "Поставщик"),
+    ("покупател", "Покупатель"),
+    ("продав", "Продавец"),
+    ("заказчик", "Заказчик"),
+    ("исполнител", "Исполнитель"),
+    ("подрядчик", "Подрядчик"),
+    ("арендодател", "Арендодатель"),
+    ("арендатор", "Арендатор"),
+    ("лицензиар", "Лицензиар"),
+    ("лицензиат", "Лицензиат"),
+)
+# «..., ИНН ..., именуемое в дальнейшем «Поставщик»» / «(далее — Покупатель)».
+# Якорь в начале фрагмента после ИНН не даёт прихватить алиас следующей
+# стороны, если у текущей его нет.
+_ALIAS_AFTER_RE = re.compile(
+    rf"^[\s,;:()«»\"'—–-]*"
+    rf"(?:именуем\w*|в\s+дальнейшем|далее)[^.;]{{0,80}}?"
+    rf"({_ROLE_PATTERN})(?![а-яёa-z])",
     re.IGNORECASE,
 )
+# Роль-приложение сразу после ИНН: «(Поставщик)» или «— Покупатель».
+# Допустимы только скобка/тире, но не «, Покупатель: ...» (следующая
+# сторона в той же строке) и не «и Покупатель».
+_ROLE_AFTER_RE = re.compile(
+    rf"^\s*(?:\([ \t]*|[—–-][ \t]*)({_ROLE_PATTERN})(?![а-яёa-z])",
+    re.IGNORECASE,
+)
+
+
+def _canonical_role(value: str) -> str:
+    lowered = value.lower().replace("ё", "е")
+    for stem, label in _ROLE_CANONICAL:
+        if lowered.startswith(stem):
+            return label
+    return value.capitalize()
+
+
+def _role_from_alias_after(text: str, start: int, limit: int) -> str | None:
+    """Ищет явное «именуемое в дальнейшем «Роль»» сразу после ИНН."""
+    fragment = text[start : min(len(text), start + limit)]
+    match = _ALIAS_AFTER_RE.match(fragment)
+    return _canonical_role(match.group(1)) if match else None
+
+
+def _role_after(text: str, start: int, limit: int) -> str | None:
+    """Роль-приложение после ИНН: «(Поставщик)», «— Покупатель»."""
+    fragment = text[start : min(len(text), start + limit)]
+    match = _ROLE_AFTER_RE.match(fragment)
+    return _canonical_role(match.group(1)) if match else None
+
+
+def _role_before(text: str, start: int, previous_inn_end: int, limit: int) -> str | None:
+    """Ближайшая роль перед ИНН в пределах его блока реквизитов."""
+    begin = max(previous_inn_end, start - limit, 0)
+    roles = list(_ROLE_RE.finditer(text[begin:start]))
+    return _canonical_role(roles[-1].group(1)) if roles else None
 
 _HIGH_RISK_STATUSES = {"liquidation", "liquidating", "bankruptcy", "closed"}
 
@@ -40,7 +106,9 @@ SYSTEM_PROMPT = (
     "выводы делает другой агент, а факты о контрагенте бери только из блока "
     "КОНТРАГЕНТЫ. "
     "Учитывай требования пользователя и отдельно отмечай, какое требование "
-    "соблюдено, а какое нарушено. "
+    "соблюдено, а какое нарушено. Перечисли каждое требование из блока "
+    "ТРЕБОВАНИЯ ПОЛЬЗОВАТЕЛЯ и укажи статус: «соблюдено», «нарушено» или "
+    "«не проверено» по тексту договора. "
     "Если данных для вывода нет, напиши 'данных нет' и не додумывай. "
     "Верни markdown: краткое резюме, финансовые риски с уровнем и цитатой, "
     "что уточнить у финансиста. "
@@ -49,16 +117,36 @@ SYSTEM_PROMPT = (
 
 
 def extract_counterparties(contract_text: str) -> list[dict]:
-    """Находит ИНН и ближайшую роль стороны (поставщик, покупатель и т.п.)."""
+    """Находит ИНН и роль стороны (поставщик, покупатель и т.п.).
+
+    Роль определяется по локальному блоку стороны, а не по последнему
+    упоминанию в радиусе 300 символов: сначала ищется явное «именуемое в
+    дальнейшем «Поставщик»» после ИНН, затем роль перед ИНН в пределах
+    блока от предыдущего ИНН. Это не даёт перепутать продавца и покупателя
+    в преамбуле и в реквизитах.
+    """
     text = contract_text or ""
+    matches = list(_INN_RE.finditer(text))
     found: dict[str, dict] = {}
-    for match in _INN_RE.finditer(text):
+    previous_inn_end = 0
+    for index, match in enumerate(matches):
         inn = match.group(1)
-        prefix = text[max(0, match.start() - 300) : match.start()]
-        roles = list(_ROLE_RE.finditer(prefix))
-        role = roles[-1].group(1).capitalize() if roles else "Контрагент"
+        next_start = (
+            matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        )
+        forward_limit = min(240, max(0, next_start - match.end()))
+        role = _role_from_alias_after(text, match.end(), forward_limit)
+        if role is None:
+            role = _role_after(text, match.end(), min(80, forward_limit))
+        if role is None:
+            role = _role_before(text, match.start(), previous_inn_end, 180)
+        if role is None:
+            role = "Контрагент"
+        previous_inn_end = match.end()
         if inn in found:
             if role not in found[inn]["roles"]:
+                if role == "Контрагент" and found[inn]["roles"]:
+                    continue
                 found[inn]["roles"].append(role)
         else:
             found[inn] = {"inn": inn, "roles": [role]}

@@ -83,6 +83,7 @@ def test_legal_with_client_passes_norms_and_appends_sources():
     assert "предоплата не выше 30%" in prompt
     assert "Статья 330. Понятие неустойки" in prompt
     assert "ТЕКСТ ДОГОВОРА" in prompt
+    assert "«не проверено»" in call["messages"][0]["content"]
 
 
 def _general_chunks():

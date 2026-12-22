@@ -65,6 +65,15 @@ class Workspace:
     def exists(self, name: str) -> bool:
         return (self.path / self._filename(name)).exists()
 
+    def remove(self, name: str) -> bool:
+        """Удаляет документ рабочей области; отсутствие файла не ошибка."""
+        target = self.path / self._filename(name)
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
     def files(self) -> list[str]:
         if not self.path.exists():
             return []

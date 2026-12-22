@@ -65,6 +65,99 @@ def test_extract_counterparties_and_roles():
     ]
 
 
+def test_extract_counterparties_roles_in_different_contract_formats():
+    cases = {
+        "inline": (
+            "Поставщик: ООО «А», ИНН 7700000001 и "
+            "Покупатель: ООО «Б», ИНН 7700000002"
+        ),
+        "reverse": (
+            "Покупатель: ООО «Б», ИНН 7700000002. "
+            "Поставщик: ООО «А», ИНН 7700000001."
+        ),
+        "preamble": (
+            "ООО «А», именуемое в дальнейшем «Поставщик», ИНН 7700000001, и "
+            "ООО «Б», именуемое в дальнейшем «Покупатель», ИНН 7700000002, "
+            "заключили договор."
+        ),
+        "preamble_rev": (
+            "ООО «Б», именуемое в дальнейшем «Покупатель», ИНН 7700000002, и "
+            "ООО «А», именуемое в дальнейшем «Поставщик», ИНН 7700000001, "
+            "заключили договор."
+        ),
+        "dash_alias": (
+            "ООО «А» (далее — Поставщик), ИНН 7700000001; "
+            "ООО «Б» (далее — Покупатель), ИНН 7700000002."
+        ),
+        "parenthesis": (
+            "ООО «А», ИНН 7700000001 (Поставщик); "
+            "ООО «Б», ИНН 7700000002 (Покупатель)."
+        ),
+        "reqs": (
+            "7. Реквизиты сторон\n"
+            "Поставщик: ООО «А», ИНН 7700000001\n"
+            "Покупатель: ООО «Б», ИНН 7700000002"
+        ),
+        "repeat_inn": (
+            "Поставщик: ООО «А», ИНН 7700000001. "
+            "Покупатель: ООО «Б», ИНН 7700000002. "
+            "Поставщик: ООО «А», ИНН 7700000001."
+        ),
+        "adjacent": (
+            "Поставщик ООО «А» ИНН 7700000001 "
+            "Покупатель ООО «Б» ИНН 7700000002"
+        ),
+        "declined": (
+            "Между Поставщиком ООО «А» (ИНН 7700000001) и "
+            "Покупателем ООО «Б» (ИНН 7700000002)"
+        ),
+        "alias_after_only": (
+            "ООО «А», ИНН 7700000001, именуемое в дальнейшем «Поставщик»."
+        ),
+        "no_role": (
+            "ООО «А», ИНН 7700000001; ООО «Б», ИНН 7700000002."
+        ),
+        "foreign_word_is_not_role": (
+            "Непоставщик: ООО «А», ИНН 7700000001; "
+            "Покупатель: ООО «Б», ИНН 7700000002."
+        ),
+    }
+    expected_first = {
+        "no_role": "Контрагент",
+        "foreign_word_is_not_role": "Контрагент",
+    }
+    expected_second = {"no_role": "Контрагент"}
+    for name, text in cases.items():
+        parties = financial.extract_counterparties(text)
+        by_inn = {party["inn"]: party["roles"] for party in parties}
+        if name == "alias_after_only":
+            assert by_inn == {"7700000001": ["Поставщик"]}, name
+            continue
+        assert by_inn["7700000001"] == [
+            expected_first.get(name, "Поставщик")
+        ], name
+        assert by_inn["7700000002"] == [
+            expected_second.get(name, "Покупатель")
+        ], name
+
+
+def test_extract_counterparties_declined_roles():
+    cases = {
+        "Между Продавцом ООО «А» (ИНН 7700000001) и "
+        "Исполнителем ООО «Б» (ИНН 7700000002)": ["Продавец", "Исполнитель"],
+        "Арендодателем ООО «А», ИНН 7700000001, и "
+        "Арендатором ООО «Б», ИНН 7700000002": [
+            "Арендодатель",
+            "Арендатор",
+        ],
+    }
+    for text, roles in cases.items():
+        parties = financial.extract_counterparties(text)
+        assert [party["roles"] for party in parties] == [
+            [role] for role in roles
+        ]
+
+
 def test_financial_without_client_reports_counterparty():
     lookup, calls = _lookup({"7700000001": _card(), "7700000002": _card()})
     report = financial.analyze(CONTRACT, counterparty_lookup=lookup)
@@ -98,6 +191,7 @@ def test_financial_with_client_passes_counterparty_and_requirements():
     assert "ООО «Ромашка»" in prompt
     assert "КОНТРАГЕНТЫ" in prompt
     assert "ТЕКСТ ДОГОВОРА" in prompt
+    assert "«не проверено»" in call["messages"][0]["content"]
 
 
 def test_financial_rejects_suspicious_tool_output():

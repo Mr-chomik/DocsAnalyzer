@@ -87,6 +87,7 @@ TEMPLATES.env.filters["intspace"] = _intspace
 TEMPLATES.env.filters["money"] = _money
 
 _UNSET = object()
+_ANALYSIS_DOCUMENTS = ("plan", "legal", "finance", "report", "safety")
 
 
 def _workspace(dialog_id: str) -> Workspace:
@@ -281,8 +282,35 @@ def create_app(
             "max_attachments": MAX_CONTRACT_FILES,
         }
 
+    def reset_failed_run(dialog_id: str, job: Job) -> None:
+        """Сбрасывает состояние неудачного запуска, чтобы диалог не «залипал».
+
+        Заблокированный договор нельзя оставлять в ``contract_cache``: иначе
+        следующий вопрос без нового файла снова анализирует его же и снова
+        получает блокировку. Старые report/plan/agent-файлы тоже удаляем:
+        они относятся к другому запуску и вводят пользователя в заблуждение.
+        История переписки, мониторинг и название диалога сохраняются.
+        """
+        blocked_contract = job.result is not None and any(
+            verdict.get("source") == "contract"
+            and verdict.get("verdict") != "safe"
+            for verdict in (job.result.safety or [])
+        )
+        if blocked_contract:
+            with chat_lock:
+                contract_cache.pop(dialog_id, None)
+        result_cache.drop_dialog(dialog_id)
+        workspace = _workspace(dialog_id)
+        for name in _ANALYSIS_DOCUMENTS:
+            workspace.remove(name)
+
     def make_on_complete(dialog_id: str):
         def on_complete(job: Job) -> None:
+            failed = job.error is not None or (
+                job.result is not None and job.result.status == "blocked"
+            )
+            if failed:
+                reset_failed_run(dialog_id, job)
             if job.result is not None:
                 for note in job.extraction_notes:
                     if note and note not in job.result.notes:

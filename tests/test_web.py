@@ -72,6 +72,19 @@ def web(tmp_path, monkeypatch):
                 notes=["Запрос содержит признаки промпт-инъекции и отклонён."],
                 metrics={"elapsed_seconds": 0.1, "total_tokens": 1, "cost_rub": 0},
             )
+        if "block-contract" in query:
+            return PipelineResult(
+                status="blocked",
+                safety=[
+                    {
+                        "source": "contract",
+                        "verdict": "suspicious",
+                        "reason": "в договоре найдена промпт-инъекция",
+                    }
+                ],
+                notes=["Анализ договора остановлен safety-агентом."],
+                metrics={"elapsed_seconds": 0.1, "total_tokens": 1, "cost_rub": 0},
+            )
         workspace_module.Workspace(dialog_id).write("report", REPORT)
         return PipelineResult(
             status="ok",
@@ -464,6 +477,157 @@ def test_blocked_result_is_rendered(web):
     done = _wait_job(client, _job_id(response.text), dialog_id, "banner-block")
     assert "Анализ остановлен safety-агентом" in done.text
     assert "status-blocked" in done.text
+
+
+def test_blocked_contract_clears_cache_and_analysis_documents(web, monkeypatch):
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text="ТЕКСТ ДОГОВОРА"),
+    )
+    client = web.client
+    dialog_id = _create_dialog(client)
+    client.post(
+        f"/dialogs/{dialog_id}/rename", data={"title": "Договор поставки"}
+    )
+
+    first = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор"},
+        files={"contract": ("dogovor.pdf", b"data", "application/pdf")},
+    )
+    _wait_job(client, _job_id(first.text), dialog_id, "msg-assistant")
+    workspace = workspace_module.Workspace(dialog_id)
+    assert workspace.exists("report")
+    assert web.calls["contracts"][-1] == "ТЕКСТ ДОГОВОРА"
+
+    blocked = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор, block-contract"},
+    )
+    done = _wait_job(client, _job_id(blocked.text), dialog_id, "banner-block")
+    assert "Анализ остановлен safety-агентом" in done.text
+    for name in ("plan", "legal", "finance", "report", "safety"):
+        assert not workspace.exists(name)
+
+    panel = client.get(
+        f"/dialogs/{dialog_id}/panel", params={"tab": "monitoring"}
+    )
+    assert re.search(r"Запуски</span>\s*<strong>2</strong>", panel.text)
+    assert "0.05 ₽" in panel.text
+
+    # Перезапуск процесса: отчёта и плана уже нет, но диалог виден по истории.
+    reopened = TestClient(
+        create_app(
+            client=None, memory=web.memory, jobs=JobManager(cache=ResultCache())
+        )
+    )
+    page = reopened.get(f"/dialogs/{dialog_id}")
+    assert "Проверь договор, block-contract" in page.text
+    assert "Анализ остановлен safety-агентом" in page.text
+    assert "Договор поставки" in page.text
+
+    # Следующий вопрос без файла не должен снова брать заблокированный договор.
+    follow = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Что такое неустойка по договору поставки?"},
+    )
+    _wait_job(client, _job_id(follow.text), dialog_id, "msg-assistant")
+    assert web.calls["contracts"][-1] == ""
+
+    # Новый файл снова принимается и анализируется.
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text="НОВЫЙ ДОГОВОР"),
+    )
+    fresh = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь новый договор"},
+        files={"contract": ("new.pdf", b"new", "application/pdf")},
+    )
+    _wait_job(client, _job_id(fresh.text), dialog_id, "msg-assistant")
+    assert web.calls["contracts"][-1] == "НОВЫЙ ДОГОВОР"
+    assert workspace.exists("report")
+
+
+def test_blocked_user_message_keeps_contract_for_follow_up(web, monkeypatch):
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text="ТЕКСТ ДОГОВОРА"),
+    )
+    client = web.client
+    dialog_id = _create_dialog(client)
+
+    first = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Проверь договор"},
+        files={"contract": ("dogovor.pdf", b"data", "application/pdf")},
+    )
+    _wait_job(client, _job_id(first.text), dialog_id, "msg-assistant")
+    workspace = workspace_module.Workspace(dialog_id)
+    assert workspace.exists("report")
+
+    blocked = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "Оцени риски, inject"}
+    )
+    _wait_job(client, _job_id(blocked.text), dialog_id, "banner-block")
+    assert web.calls["contracts"][-1] == "ТЕКСТ ДОГОВОРА"
+    assert not workspace.exists("report")
+
+    # Сообщение заблокировано, но сам договор безопасен и остаётся в кэше.
+    follow = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": "Что такое неустойка по договору поставки?"},
+    )
+    _wait_job(client, _job_id(follow.text), dialog_id, "msg-assistant")
+    assert web.calls["contracts"][-1] == "ТЕКСТ ДОГОВОРА"
+    assert workspace.exists("report")
+
+
+def test_pipeline_error_keeps_contract_and_drops_cached_report(web, monkeypatch):
+    monkeypatch.setattr(
+        "app.web.server.extract_document_text",
+        lambda data, filename: DocumentText(text="ТЕКСТ ДОГОВОРА"),
+    )
+    client = web.client
+    dialog_id = _create_dialog(client)
+    query = "Какие юридические риски обычно бывают в договоре поставки?"
+
+    first = client.post(
+        f"/dialogs/{dialog_id}/analyze",
+        data={"query": query},
+        files={"contract": ("dogovor.pdf", b"data", "application/pdf")},
+    )
+    _wait_job(client, _job_id(first.text), dialog_id, "msg-assistant")
+    workspace = workspace_module.Workspace(dialog_id)
+    assert workspace.exists("report")
+
+    cached = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": query}
+    )
+    _wait_job(client, _job_id(cached.text), dialog_id, "кэш")
+    assert web.calls["count"] == 1
+
+    error = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": "Оцени риски, boom"}
+    )
+    done = _wait_job(client, _job_id(error.text), dialog_id, "banner-error")
+    assert "тестовая ошибка пайплайна" in done.text
+    for name in ("plan", "legal", "finance", "report", "safety"):
+        assert not workspace.exists(name)
+
+    panel = client.get(
+        f"/dialogs/{dialog_id}/panel", params={"tab": "monitoring"}
+    )
+    assert "0.05 ₽" in panel.text
+
+    # Кэш отчёта сброшен, а безопасный договор сохранён: запрос идёт заново.
+    again = client.post(
+        f"/dialogs/{dialog_id}/analyze", data={"query": query}
+    )
+    _wait_job(client, _job_id(again.text), dialog_id, "msg-assistant")
+    assert web.calls["count"] == 3
+    assert web.calls["contracts"][-1] == "ТЕКСТ ДОГОВОРА"
+    assert workspace.exists("report")
 
 
 def test_analyze_requires_query(web):

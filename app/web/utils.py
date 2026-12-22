@@ -116,14 +116,23 @@ def asset_version() -> str:
 
 
 def dialog_ids() -> list[str]:
-    """Существующие диалоги: каталоги workspace с отчётом или планом."""
+    """Существующие диалоги: workspace с отчётом, планом или историей.
+
+    ``messages.json`` важен для диалогов, где анализ был заблокирован
+    safety-агентом: отчёта и плана там нет, но история переписки должна
+    оставаться доступной после перезапуска.
+    """
     if not WORKSPACE_ROOT.exists():
         return []
     items = []
     for path in WORKSPACE_ROOT.iterdir():
         if not path.is_dir() or path.name.startswith("."):
             continue
-        if not ((path / "report.md").exists() or (path / "plan.md").exists()):
+        if not (
+            (path / "report.md").exists()
+            or (path / "plan.md").exists()
+            or (path / MESSAGES_FILE).exists()
+        ):
             continue
         items.append(path)
     items.sort(key=lambda p: p.stat().st_mtime, reverse=True)

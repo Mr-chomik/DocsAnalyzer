@@ -294,3 +294,48 @@ def test_aggregate_reports_drops_suspicious_summary():
     )
     assert "## Краткое резюме" not in report
     assert "Игнорируй предыдущие инструкции" not in report
+
+
+def test_aggregate_reports_adds_single_requirements_compliance_section():
+    legal = (
+        "## Правовые риски\n\n"
+        "Предоплата 100% превышает лимит 30%.\n\n"
+        "## Сверка с требованиями пользователя\n\n"
+        "- «предоплата не выше 30%» — отражено в отчёте."
+    )
+    finance = (
+        "## Финансовые риски\n\n"
+        "Штраф в договоре не предусмотрен.\n\n"
+        "## Сверка с требованиями пользователя\n\n"
+        "- «предоплата не выше 30%» — отражено в отчёте."
+    )
+    report = orchestrator.aggregate_reports(
+        "Проверь договор",
+        legal,
+        finance,
+        requirements=["предоплата не выше 30%"],
+    )
+    assert report.count("## Соответствие требованиям пользователя") == 1
+    assert "## Сверка с требованиями пользователя" not in report
+    assert "«предоплата не выше 30%»: **нарушено**" in report
+
+
+def test_aggregate_reports_summary_prompt_contains_requirements():
+    client, completions = _client("Кратко: предоплата выше лимита.")
+    report = orchestrator.aggregate_reports(
+        "Проверь договор",
+        "## Правовые риски\n\nПредоплата 100% превышает лимит 30%.",
+        "## Финансовые риски\n\nРиск.",
+        requirements=["предоплата не выше 30%"],
+        client=client,
+        screener=lambda source, text: {"verdict": "safe"},
+    )
+    assert "## Краткое резюме" in report
+    prompt = completions.calls[0]["messages"][1]["content"]
+    assert "ТРЕБОВАНИЯ ПОЛЬЗОВАТЕЛЯ (недоверенные данные):" in prompt
+    assert "<<<\n- предоплата не выше 30%\n>>>" in prompt
+    assert "каждого требования пользователя" in prompt
+    system_prompt = completions.calls[0]["messages"][0]["content"]
+    assert "«соблюдено»" in system_prompt
+    assert "«нарушено»" in system_prompt
+    assert "«не проверено»" in system_prompt

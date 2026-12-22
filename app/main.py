@@ -443,6 +443,7 @@ def run_pipeline(
         legal_text,
         finance_text,
         safety_notes=notes or None,
+        requirements=requirements,
         client=client,
         plan=plan,
         screener=safety.screen_fast,

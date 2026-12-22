@@ -1,3 +1,6 @@
+import math
+from pathlib import Path
+
 import pytest
 
 import app.rag as rag_module
@@ -400,3 +403,207 @@ def test_yandex_embedder_uses_doc_and_query_models():
         "query-model",
     ]
     assert all("dimensions" in call for call in embeddings.calls)
+
+
+def test_search_norms_many_weighted_fusion_sums_squares():
+    chunks = [
+        _chunk("a#0", "А", "Ст. 1", "штраф неустойка"),
+        _chunk("b#0", "Б", "Ст. 2", "штраф"),
+    ]
+    index = build_word_overlap_index(chunks)
+    queries = ["штраф", "неустойка"]
+    weights = [1.0, 0.8]
+
+    single = {
+        query: {
+            chunk.doc_id: score
+            for chunk, score in search_norms_scored(
+                query, chunks, index, top_k=10
+            )
+        }
+        for query in queries
+    }
+    fused = {
+        chunk.doc_id: score
+        for chunk, score in search_norms_many(
+            queries,
+            chunks,
+            index,
+            top_k=10,
+            weights=weights,
+            with_scores=True,
+        )
+    }
+
+    expected_a = math.sqrt(
+        (single["штраф"]["a#0"] * 1.0) ** 2
+        + (single["неустойка"]["a#0"] * 0.8) ** 2
+    )
+    expected_b = math.sqrt(
+        (single["штраф"]["b#0"] * 1.0) ** 2
+        + (single["неустойка"].get("b#0", 0.0) * 0.8) ** 2
+    )
+    assert fused["a#0"] == pytest.approx(expected_a)
+    assert fused["b#0"] == pytest.approx(expected_b)
+    assert fused["a#0"] > max(
+        single["штраф"]["a#0"], single["неустойка"]["a#0"]
+    )
+
+
+def test_search_norms_many_without_weights_keeps_best_score():
+    chunks = [
+        _chunk("a#0", "А", "Ст. 1", "штраф неустойка"),
+        _chunk("b#0", "Б", "Ст. 2", "штраф"),
+    ]
+    index = build_word_overlap_index(chunks)
+    queries = ["штраф", "неустойка"]
+
+    single = {
+        query: {
+            chunk.doc_id: score
+            for chunk, score in search_norms_scored(
+                query, chunks, index, top_k=10
+            )
+        }
+        for query in queries
+    }
+    fused = {
+        chunk.doc_id: score
+        for chunk, score in search_norms_many(
+            queries, chunks, index, top_k=10, with_scores=True
+        )
+    }
+
+    assert fused["a#0"] == pytest.approx(
+        max(single["штраф"]["a#0"], single["неустойка"]["a#0"])
+    )
+    assert fused["b#0"] == pytest.approx(single["штраф"]["b#0"])
+
+
+def test_search_norms_many_validates_weights():
+    chunks = [_chunk(text="штраф")]
+    index = build_word_overlap_index(chunks)
+    with pytest.raises(ValueError):
+        search_norms_many(["штраф"], chunks, index, weights=[1.0, 2.0])
+    with pytest.raises(ValueError):
+        search_norms_many(["штраф"], chunks, index, weights=[0])
+    with pytest.raises(ValueError):
+        search_norms_many(["штраф"], chunks, index, weights=[float("nan")])
+
+
+def test_build_weighted_queries_deduplicates_and_keeps_max_weight():
+    queries, weights = rag_module._build_weighted_queries(
+        "Договор подряда на выполнение работ. Оплата работы.",
+        max_queries=8,
+    )
+    assert len(queries) == len(set(queries))
+    assert dict(zip(queries, weights))["порядок оплаты работы"] == 0.8
+
+
+_REAL_CORPUS_PARAGRAPHS = {
+    "payment": (
+        "Стоимость товара определяется спецификацией. Оплата производится "
+        "авансовым платежом в размере 100% стоимости товара в течение 3 "
+        "банковских дней с даты подписания договора. Поставщик вправе в "
+        "одностороннем порядке изменить цену товара, уведомив Покупателя "
+        "за 5 календарных дней."
+    ),
+    "delivery": (
+        "Срок поставки — 90 календарных дней с даты поступления оплаты. "
+        "Поставщик вправе досрочно поставить товар. Покупатель обязан "
+        "принять товар в течение 10 рабочих дней."
+    ),
+    "liability": (
+        "За нарушение сроков поставки Поставщик уплачивает Покупателю пеню "
+        "в размере 0,5% от стоимости непоставленного товара за каждый день "
+        "просрочки. Поставщик не несёт ответственности за косвенные убытки "
+        "и упущенную выгоду. Покупатель возмещает Поставщику убытки в "
+        "полном объёме."
+    ),
+    "termination": (
+        "Поставщик вправе в одностороннем порядке изменять условия "
+        "договора, уведомив Покупателя. Договор автоматически продлевается "
+        "на следующий год, если ни одна из сторон не заявила о его "
+        "прекращении за 10 дней до окончания срока."
+    ),
+    "disputes": (
+        "Споры подлежат рассмотрению в арбитражном суде по месту нахождения "
+        "Поставщика. Претензионный порядок обязателен, срок ответа на "
+        "претензию — 5 календарных дней."
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def real_corpus():
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    chunks = load_norm_documents(docs)
+    return chunks, build_word_overlap_index(chunks)
+
+
+@pytest.mark.parametrize(
+    ("paragraph", "expected"),
+    [
+        (
+            "payment",
+            {"gk-rf-2-postavka#2", "gk-rf-2-postavka#10", "gk-rf-1#31"},
+        ),
+        (
+            "delivery",
+            {
+                "gk-rf-2-postavka#2",
+                "gk-rf-2-postavka#10",
+                "gk-rf-1#11",
+                "gk-rf-1#26",
+            },
+        ),
+        (
+            "liability",
+            {
+                "gk-rf-2-postavka#15",
+                "gk-rf-1#15",
+                "gk-rf-1#18",
+                "gk-rf-1#20",
+            },
+        ),
+        (
+            "termination",
+            {
+                "gk-rf-2-postavka#17",
+                "gk-rf-1#10",
+                "gk-rf-1#46",
+                "gk-rf-1#48",
+                "gk-rf-1#49",
+            },
+        ),
+        ("disputes", {"gk-rf-1#5", "gk-rf-1#44"}),
+    ],
+)
+def test_real_corpus_retrieves_articles_for_sample_paragraphs(
+    real_corpus, paragraph, expected
+):
+    chunks, index = real_corpus
+    found = build_norm_context(
+        _REAL_CORPUS_PARAGRAPHS[paragraph], chunks, index, top_k=10
+    )
+    doc_ids = {chunk.doc_id for chunk in found}
+    assert expected <= doc_ids
+
+
+def test_real_corpus_full_sample_contract_covers_key_topics(real_corpus):
+    chunks, index = real_corpus
+    contract = "ДОГОВОР ПОСТАВКИ № 42/2026\n" + "\n".join(
+        _REAL_CORPUS_PARAGRAPHS.values()
+    )
+    found = build_norm_context(contract, chunks, index, top_k=10)
+    doc_ids = {chunk.doc_id for chunk in found}
+    assert {
+        "gk-rf-2-postavka#2",
+        "gk-rf-2-postavka#15",
+        "gk-rf-2-postavka#17",
+        "gk-rf-1#10",
+        "gk-rf-1#15",
+        "gk-rf-1#18",
+        "gk-rf-1#20",
+        "gk-rf-1#46",
+    } <= doc_ids

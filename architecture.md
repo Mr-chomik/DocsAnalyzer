@@ -1,3 +1,4 @@
+```mermaid
 flowchart TD
     U[Браузер<br/>чат, диалоги, источники, память] -->|HTMX, /jobs/ID| W[FastAPI + Jinja2 + HTMX<br/>server.py, run_pipeline в фоне]
     W -->|run_pipeline| O[Orchestrator<br/>план, fast/strong, агрегация]
@@ -7,3 +8,4 @@ flowchart TD
     S & L & F -->|вызовы| Y[Yandex Foundation Models<br/>aliceai-llm-flash, yandexgpt-5.1]
     Y -->|ответы| S & L & F
     S & L & F -->|артефакты| A[workspace/*.md, memory/user.json, logs/events.jsonl, confirm-гейт]
+```
